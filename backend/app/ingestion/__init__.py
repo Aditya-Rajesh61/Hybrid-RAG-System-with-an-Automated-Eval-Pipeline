@@ -1,6 +1,17 @@
-"""Document ingestion package (parsing and chunking)."""
+"""Document ingestion package (parsing, chunking, embedding, and DB pipeline)."""
 
 from app.ingestion.chunker import DocumentChunk, chunk_markdown
+from app.ingestion.embedder import embed_query, embed_texts, get_embedder
 from app.ingestion.parser import PageMarkdown, parse_pdf_to_markdown
+from app.ingestion.pipeline import ingest_pdf
 
-__all__ = ["DocumentChunk", "PageMarkdown", "chunk_markdown", "parse_pdf_to_markdown"]
+__all__ = [
+    "DocumentChunk",
+    "PageMarkdown",
+    "chunk_markdown",
+    "embed_query",
+    "embed_texts",
+    "get_embedder",
+    "ingest_pdf",
+    "parse_pdf_to_markdown",
+]
