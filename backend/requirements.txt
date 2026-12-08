@@ -2,6 +2,6 @@ fastapi
 uvicorn
 psycopg[binary]
 pgvector
-docling
+pymupdf4llm
 langchain-text-splitters
 python-dotenv
