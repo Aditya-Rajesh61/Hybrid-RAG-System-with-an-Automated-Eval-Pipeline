@@ -17,9 +17,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 load_dotenv()
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
 RETRY_DELAY_SECONDS = 1.0
+HTTP_TIMEOUT_MS = 20_000
 
 SYSTEM_INSTRUCTION = (
     "You are a precise document intelligence assistant. "
@@ -46,7 +47,13 @@ def get_gemini_model() -> str:
 
 @lru_cache(maxsize=1)
 def _build_client(api_key: str) -> genai.Client:
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=HTTP_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
 
 def get_genai_client() -> genai.Client:
@@ -72,12 +79,17 @@ def format_context_blocks(chunks: list[dict[str, Any]]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-def _is_503_unavailable(exc: Exception) -> bool:
-    """Return True if an exception represents a Gemini 503 UNAVAILABLE error."""
-    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) == 503:
+def _is_transient_error(exc: Exception) -> bool:
+    """Return True for transient Gemini errors (503/504/timeout) that warrant retry/fallback."""
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) in (503, 504):
         return True
     message = str(exc).upper()
-    return "503" in message and "UNAVAILABLE" in message
+    return any(
+        token in message
+        for token in ("503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED", "TIMED OUT", "TIMEOUT")
+    )
 
 
 def _call_gemini(
@@ -131,13 +143,13 @@ def generate_answer(question: str, chunks: list[dict[str, Any]]) -> dict[str, An
     try:
         response = _call_gemini(client, primary_model, user_prompt)
     except Exception as first_exc:
-        if not _is_503_unavailable(first_exc):
+        if not _is_transient_error(first_exc):
             raise
         time.sleep(RETRY_DELAY_SECONDS)
         try:
             response = _call_gemini(client, primary_model, user_prompt)
         except Exception as retry_exc:
-            if not _is_503_unavailable(retry_exc) or fallback_model == primary_model:
+            if not _is_transient_error(retry_exc) or fallback_model == primary_model:
                 raise
             used_model = fallback_model
             response = _call_gemini(client, fallback_model, user_prompt)
