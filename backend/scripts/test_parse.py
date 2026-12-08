@@ -65,7 +65,7 @@ def select_sample_chunks(chunks: list[DocumentChunk], count: int = 2) -> list[Do
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Parse a PDF with Docling, chunk the Markdown, and inspect sample chunks."
+        description="Parse a PDF with pymupdf4llm, chunk the Markdown, and inspect sample chunks."
     )
     parser.add_argument(
         "pdf_path",
@@ -82,8 +82,8 @@ def main() -> int:
         return 1
 
     print(f"Parsing PDF: {pdf_path}")
-    markdown_text = parse_pdf_to_markdown(pdf_path)
-    chunks = chunk_markdown(markdown_text, filename=pdf_path.name)
+    pages = parse_pdf_to_markdown(pdf_path)
+    chunks = chunk_markdown(pages, filename=pdf_path.name)
 
     total_chunks = len(chunks)
     avg_length = (
@@ -92,6 +92,7 @@ def main() -> int:
 
     print("\n=== Parse & Chunk Summary ===")
     print(f"Source file:              {pdf_path.name}")
+    print(f"Total pages parsed:       {len(pages)}")
     print(f"Total chunks created:     {total_chunks}")
     print(f"Average chunk length:     {avg_length:.1f} chars")
 
@@ -108,9 +109,10 @@ def main() -> int:
             preview += "..."
 
         print("\n" + "-" * 60)
+        page_num = sample.metadata.get("page_number", "?")
         print(
             f"Chunk #{sample.chunk_index} "
-            f"(len={len(sample.content)} chars, has_table={has_table})"
+            f"(page={page_num}, len={len(sample.content)} chars, has_table={has_table})"
         )
         print("Metadata:")
         print(json.dumps(sample.metadata, indent=2, ensure_ascii=False))

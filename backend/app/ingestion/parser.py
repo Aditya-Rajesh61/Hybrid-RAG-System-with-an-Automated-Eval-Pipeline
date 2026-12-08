@@ -1,25 +1,28 @@
-"""PDF-to-Markdown parser backed by Docling."""
+"""PDF-to-Markdown parser backed by pymupdf4llm."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TypedDict
 
-from docling.document_converter import DocumentConverter
+import pymupdf4llm
 
 
-def parse_pdf_to_markdown(
-    pdf_path: str | Path,
-    converter: DocumentConverter | None = None,
-) -> str:
-    """Convert a PDF file into clean Markdown preserving tables and headings.
+class PageMarkdown(TypedDict):
+    """Extracted Markdown content for a single PDF page."""
+
+    page: int
+    text: str
+
+
+def parse_pdf_to_markdown(pdf_path: str | Path) -> list[PageMarkdown]:
+    """Convert a PDF file into per-page Markdown with exact 1-based page numbers.
 
     Args:
         pdf_path: Path to the input PDF file.
-        converter: Optional pre-initialized ``DocumentConverter`` instance for
-            reusing loaded models across multiple documents.
 
     Returns:
-        Extracted document content formatted as Markdown.
+        List of ``{"page": int, "text": str}`` dictionaries ordered by page.
 
     Raises:
         FileNotFoundError: If ``pdf_path`` does not exist.
@@ -31,6 +34,13 @@ def parse_pdf_to_markdown(
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a .pdf file, got: {path.name}")
 
-    doc_converter = converter or DocumentConverter()
-    result = doc_converter.convert(path)
-    return result.document.export_to_markdown()
+    raw_pages = pymupdf4llm.to_markdown(str(path), page_chunks=True)
+
+    pages: list[PageMarkdown] = []
+    for idx, item in enumerate(raw_pages):
+        metadata = item.get("metadata") or {}
+        page_num = int(metadata.get("page", idx + 1))
+        text = str(item.get("text") or "")
+        pages.append({"page": page_num, "text": text})
+
+    return pages
