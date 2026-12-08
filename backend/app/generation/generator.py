@@ -10,6 +10,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +18,8 @@ load_dotenv(PROJECT_ROOT / ".env")
 load_dotenv()
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+RETRY_DELAY_SECONDS = 1.0
 
 SYSTEM_INSTRUCTION = (
     "You are a precise document intelligence assistant. "
@@ -69,8 +72,34 @@ def format_context_blocks(chunks: list[dict[str, Any]]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
+def _is_503_unavailable(exc: Exception) -> bool:
+    """Return True if an exception represents a Gemini 503 UNAVAILABLE error."""
+    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) == 503:
+        return True
+    message = str(exc).upper()
+    return "503" in message and "UNAVAILABLE" in message
+
+
+def _call_gemini(
+    client: genai.Client,
+    model_name: str,
+    user_prompt: str,
+) -> Any:
+    return client.models.generate_content(
+        model=model_name,
+        contents=user_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            temperature=0.0,
+        ),
+    )
+
+
 def generate_answer(question: str, chunks: list[dict[str, Any]]) -> dict[str, Any]:
     """Generate a strictly grounded answer with inline citations from retrieved chunks.
+
+    Retries once on 503 UNAVAILABLE from the primary model, then falls back to
+    ``FALLBACK_GEMINI_MODEL`` (``gemini-3.5-flash-lite``).
 
     Args:
         question: User's question.
@@ -79,11 +108,11 @@ def generate_answer(question: str, chunks: list[dict[str, Any]]) -> dict[str, An
     Returns:
         Dictionary containing ``answer``, ``model``, and ``generation_ms``.
     """
-    model_name = get_gemini_model()
+    primary_model = get_gemini_model()
     if not chunks:
         return {
             "answer": INSUFFICIENT_CONTEXT_ANSWER,
-            "model": model_name,
+            "model": primary_model,
             "generation_ms": 0.0,
         }
 
@@ -95,20 +124,29 @@ def generate_answer(question: str, chunks: list[dict[str, Any]]) -> dict[str, An
         "Answer (with inline citations like [1], [2]):"
     )
 
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", FALLBACK_GEMINI_MODEL)
+    used_model = primary_model
+
     start = time.perf_counter()
-    response = client.models.generate_content(
-        model=model_name,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            temperature=0.0,
-        ),
-    )
+    try:
+        response = _call_gemini(client, primary_model, user_prompt)
+    except Exception as first_exc:
+        if not _is_503_unavailable(first_exc):
+            raise
+        time.sleep(RETRY_DELAY_SECONDS)
+        try:
+            response = _call_gemini(client, primary_model, user_prompt)
+        except Exception as retry_exc:
+            if not _is_503_unavailable(retry_exc) or fallback_model == primary_model:
+                raise
+            used_model = fallback_model
+            response = _call_gemini(client, fallback_model, user_prompt)
+
     generation_ms = round((time.perf_counter() - start) * 1000, 2)
     answer = (response.text or "").strip() or INSUFFICIENT_CONTEXT_ANSWER
 
     return {
         "answer": answer,
-        "model": model_name,
+        "model": used_model,
         "generation_ms": generation_ms,
     }
