@@ -15,6 +15,7 @@ backend/.venv/
 # Environment variables
 .env
 .env.*
+!.env.example
 
 # Raw input PDFs (keep folder via .gitkeep)
 data/*.pdf
