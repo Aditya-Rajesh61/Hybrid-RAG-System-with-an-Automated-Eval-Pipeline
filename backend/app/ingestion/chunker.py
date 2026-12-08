@@ -31,8 +31,9 @@ _IMAGE_PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"----- (?:Start|End) of picture text -----",
         re.IGNORECASE,
     ),
-    # HTML image or empty placeholder tags
+    # HTML image, highlight, underline, or empty placeholder tags
     re.compile(r"<img\b[^>]*>", re.IGNORECASE),
+    re.compile(r"</?(?:mark|u|span|sup|sub)\b[^>]*>", re.IGNORECASE),
     re.compile(r"<!--\s*image\s*-->", re.IGNORECASE),
 )
 _EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
