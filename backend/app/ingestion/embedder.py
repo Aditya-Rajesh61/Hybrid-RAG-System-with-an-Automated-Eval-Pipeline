@@ -15,6 +15,7 @@ load_dotenv()
 from sentence_transformers import SentenceTransformer  # noqa: E402
 
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+BGE_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
 def get_embedding_model_name() -> str:
@@ -59,9 +60,15 @@ def embed_texts(texts: list[str], batch_size: int = 32) -> list[list[float]]:
 
 def embed_query(query: str) -> list[float]:
     """Generate an L2-normalized dense embedding for a single search query."""
-    model = get_embedder()
+    model_name = get_embedding_model_name()
+    model = get_embedder(model_name)
+    formatted_query = (
+        f"{BGE_QUERY_INSTRUCTION}{query}"
+        if "bge" in model_name.lower()
+        else query
+    )
     vector = model.encode(
-        query,
+        formatted_query,
         normalize_embeddings=True,
         show_progress_bar=False,
     )
