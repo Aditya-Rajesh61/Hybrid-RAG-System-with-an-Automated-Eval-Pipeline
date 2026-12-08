@@ -1,9 +1,10 @@
-"""FastAPI backend for the Hybrid RAG engine (v1: Baseline Vector RAG)."""
+"""FastAPI backend for the Hybrid RAG engine (v1 Vector, v2 Hybrid RRF, v3 Hybrid + Reranker)."""
 
 from __future__ import annotations
 
+import os
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,12 +12,25 @@ from pydantic import BaseModel, Field
 
 from app.db import get_connection
 from app.generation.generator import generate_answer
+from app.retrieval.hybrid import hybrid_search
+from app.retrieval.reranker import rerank
 from app.retrieval.vector import vector_search
+
+RetrievalMode = Literal["vector", "hybrid", "hybrid_rerank"]
+
+DEFAULT_RERANK_SCORE_THRESHOLD = -5.0
+REFUSAL_MESSAGE = (
+    "I could not find enough relevant information in the uploaded documents "
+    "to answer this question."
+)
 
 app = FastAPI(
     title="Hybrid RAG API",
-    version="0.1.0",
-    description="Document Intelligence & Hybrid RAG engine (v1: Vector Search Baseline).",
+    version="0.2.0",
+    description=(
+        "Document Intelligence & Hybrid RAG engine supporting dense vector search, "
+        "hybrid RRF (pgvector + tsvector), cross-encoder reranking, and confidence refusal."
+    ),
 )
 
 app.add_middleware(
@@ -28,6 +42,12 @@ app.add_middleware(
 )
 
 
+def get_rerank_score_threshold() -> float:
+    """Return the minimum cross-encoder score required to answer in hybrid_rerank mode."""
+    raw = os.getenv("RERANK_SCORE_THRESHOLD", str(DEFAULT_RERANK_SCORE_THRESHOLD))
+    return float(raw)
+
+
 class HealthResponse(BaseModel):
     status: str
     documents: int
@@ -35,8 +55,21 @@ class HealthResponse(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    question: str = Field(..., min_length=1, description="Question to ask against indexed documents.")
-    top_k: int = Field(default=5, ge=1, le=50, description="Number of chunks to retrieve.")
+    question: str = Field(
+        ...,
+        min_length=1,
+        description="Question to ask against indexed documents.",
+    )
+    top_k: int = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description="Number of final chunks passed to generation.",
+    )
+    mode: RetrievalMode = Field(
+        default="hybrid_rerank",
+        description="Retrieval pipeline mode: vector, hybrid, or hybrid_rerank.",
+    )
 
 
 class SourceItem(BaseModel):
@@ -45,18 +78,25 @@ class SourceItem(BaseModel):
     filename: str
     page_number: int | None
     score: float
+    vector_rank: int | None = None
+    keyword_rank: int | None = None
+    rrf_score: float | None = None
+    rerank_score: float | None = None
     content: str
 
 
 class LatencyMetrics(BaseModel):
     retrieval_ms: float
+    rerank_ms: float
     generation_ms: float
     total_ms: float
 
 
 class QueryResponse(BaseModel):
     question: str
-    mode: str
+    mode: RetrievalMode
+    model: str
+    refused: bool
     answer: str
     sources: list[SourceItem]
     latency: LatencyMetrics
@@ -70,6 +110,40 @@ def _extract_page_number(metadata: dict[str, Any]) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+def _build_sources(chunks: list[dict[str, Any]]) -> list[SourceItem]:
+    return [
+        SourceItem(
+            citation_id=idx,
+            chunk_id=int(chunk["chunk_id"]),
+            filename=str(chunk["filename"]),
+            page_number=_extract_page_number(chunk.get("metadata") or {}),
+            score=float(chunk["score"]),
+            vector_rank=(
+                int(chunk["vector_rank"])
+                if chunk.get("vector_rank") is not None
+                else None
+            ),
+            keyword_rank=(
+                int(chunk["keyword_rank"])
+                if chunk.get("keyword_rank") is not None
+                else None
+            ),
+            rrf_score=(
+                float(chunk["rrf_score"])
+                if chunk.get("rrf_score") is not None
+                else None
+            ),
+            rerank_score=(
+                float(chunk["rerank_score"])
+                if chunk.get("rerank_score") is not None
+                else None
+            ),
+            content=str(chunk["content"]),
+        )
+        for idx, chunk in enumerate(chunks, start=1)
+    ]
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -93,19 +167,65 @@ def health_check() -> HealthResponse:
 
 @app.post("/query", response_model=QueryResponse)
 def query_documents(request: QueryRequest) -> QueryResponse:
-    """Run baseline vector retrieval (v1) and generate a grounded answer."""
+    """Run retrieval (vector, hybrid, or hybrid_rerank) and generate a grounded answer."""
     total_start = time.perf_counter()
+    rerank_ms = 0.0
 
+    # 1. Retrieval stage
     retrieval_start = time.perf_counter()
     try:
-        chunks = vector_search(request.question, top_k=request.top_k)
+        if request.mode == "vector":
+            chunks = vector_search(request.question, top_k=request.top_k)
+        elif request.mode == "hybrid":
+            chunks = hybrid_search(request.question, top_k=request.top_k)
+        else:
+            candidates = hybrid_search(
+                request.question,
+                top_k=max(20, request.top_k),
+            )
+            chunks = candidates
     except Exception as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"Vector retrieval failed: {exc}",
+            detail=f"Retrieval failed ({request.mode}): {exc}",
         ) from exc
     retrieval_ms = round((time.perf_counter() - retrieval_start) * 1000, 2)
 
+    # 2. Optional Cross-Encoder Reranking stage
+    if request.mode == "hybrid_rerank":
+        rerank_start = time.perf_counter()
+        try:
+            chunks = rerank(request.question, chunks, top_k=request.top_k)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Reranking failed: {exc}",
+            ) from exc
+        rerank_ms = round((time.perf_counter() - rerank_start) * 1000, 2)
+
+        # 3. Confidence-based refusal guardrail (skips LLM call)
+        threshold = get_rerank_score_threshold()
+        top_rerank_score = (
+            float(chunks[0]["rerank_score"]) if chunks else float("-inf")
+        )
+        if not chunks or top_rerank_score < threshold:
+            total_ms = round((time.perf_counter() - total_start) * 1000, 2)
+            return QueryResponse(
+                question=request.question,
+                mode=request.mode,
+                model="none",
+                refused=True,
+                answer=REFUSAL_MESSAGE,
+                sources=_build_sources(chunks),
+                latency=LatencyMetrics(
+                    retrieval_ms=retrieval_ms,
+                    rerank_ms=rerank_ms,
+                    generation_ms=0.0,
+                    total_ms=total_ms,
+                ),
+            )
+
+    # 4. Grounded generation stage
     try:
         generation = generate_answer(request.question, chunks)
     except ValueError as exc:
@@ -119,25 +239,16 @@ def query_documents(request: QueryRequest) -> QueryResponse:
     generation_ms = float(generation["generation_ms"])
     total_ms = round((time.perf_counter() - total_start) * 1000, 2)
 
-    sources = [
-        SourceItem(
-            citation_id=idx,
-            chunk_id=int(chunk["chunk_id"]),
-            filename=str(chunk["filename"]),
-            page_number=_extract_page_number(chunk.get("metadata") or {}),
-            score=float(chunk["score"]),
-            content=str(chunk["content"]),
-        )
-        for idx, chunk in enumerate(chunks, start=1)
-    ]
-
     return QueryResponse(
         question=request.question,
-        mode="vector",
+        mode=request.mode,
+        model=str(generation["model"]),
+        refused=False,
         answer=str(generation["answer"]),
-        sources=sources,
+        sources=_build_sources(chunks),
         latency=LatencyMetrics(
             retrieval_ms=retrieval_ms,
+            rerank_ms=rerank_ms,
             generation_ms=generation_ms,
             total_ms=total_ms,
         ),
