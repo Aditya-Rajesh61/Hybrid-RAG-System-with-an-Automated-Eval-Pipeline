@@ -1,0 +1,104 @@
+[
+  {
+    "id": "q01",
+    "category": "semantic",
+    "question": "What are PepsiCo's reportable business segments and how are they organized?",
+    "expected_terms": [
+      "PFNA",
+      "PBNA",
+      "PepsiCo Foods North America",
+      "PepsiCo Beverages North America"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q02",
+    "category": "semantic",
+    "question": "What privacy and personal data protection regulatory risks does PepsiCo disclose in Item 1A?",
+    "expected_terms": [
+      "GDPR",
+      "California Consumer Privacy Act",
+      "personal data"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q03",
+    "category": "semantic",
+    "question": "What environmental, packaging, and sustainability regulatory risks could affect PepsiCo's business?",
+    "expected_terms": [
+      "Clean Air Act",
+      "recycling",
+      "climate change",
+      "packaging"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q04",
+    "category": "semantic",
+    "question": "How could global tax law changes and the OECD minimum tax framework affect PepsiCo's financial performance?",
+    "expected_terms": [
+      "OECD",
+      "15%",
+      "global minimum tax"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q05",
+    "category": "keyword",
+    "question": "What were PepsiCo's total Net Revenue and Operating Profit for fiscal years 2025 and 2024?",
+    "expected_terms": [
+      "93,925",
+      "91,854",
+      "11,498",
+      "12,887"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q06",
+    "category": "keyword",
+    "question": "What was PepsiCo's diluted earnings per share (EPS) for 2025 and 2024?",
+    "expected_terms": [
+      "6.00",
+      "6.95"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q07",
+    "category": "keyword",
+    "question": "What were PepsiCo's total cash dividends and share repurchases returned to shareholders in 2025?",
+    "expected_terms": [
+      "8.2 billion",
+      "5.6225"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q08",
+    "category": "keyword",
+    "question": "What were PepsiCo's Net Income and Depreciation and Amortization expense in 2025 on the Consolidated Statement of Cash Flows?",
+    "expected_terms": [
+      "8,295",
+      "3,451"
+    ],
+    "should_refuse": false
+  },
+  {
+    "id": "q09",
+    "category": "out_of_domain",
+    "question": "What is the recipe for chocolate chip cookies?",
+    "expected_terms": [],
+    "should_refuse": true
+  },
+  {
+    "id": "q10",
+    "category": "out_of_domain",
+    "question": "Who won the 2022 FIFA World Cup?",
+    "expected_terms": [],
+    "should_refuse": true
+  }
+]
