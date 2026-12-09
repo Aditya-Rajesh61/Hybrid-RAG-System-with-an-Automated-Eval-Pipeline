@@ -77,7 +77,19 @@ def _is_transient_error(exc: Exception) -> bool:
     msg = str(exc).upper()
     return any(
         token in msg
-        for token in ("429", "503", "504", "UNAVAILABLE", "DEADLINE_EXCEEDED", "TIMEOUT")
+        for token in (
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "503",
+            "504",
+            "UNAVAILABLE",
+            "DEADLINE_EXCEEDED",
+            "TIMEOUT",
+            "DISCONNECTED",
+            "REMOTEPROTOCOL",
+            "CONNECTION",
+            "RESET",
+        )
     )
 
 

@@ -97,6 +97,10 @@ def _is_transient_error(exc: Exception) -> bool:
             "DEADLINE_EXCEEDED",
             "TIMED OUT",
             "TIMEOUT",
+            "DISCONNECTED",
+            "REMOTEPROTOCOL",
+            "CONNECTION",
+            "RESET",
         )
     )
 
