@@ -16,6 +16,11 @@ backend/.venv/
 .env
 .env.*
 !.env.example
+!frontend/.env.example
+
+# Local model / tool caches
+.cache/
+*.log
 
 # Raw input PDFs (keep folder via .gitkeep)
 data/*.pdf
