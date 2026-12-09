@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from app.db import get_connection
+from app.db import PROJECT_ROOT, get_connection, init_db
 from app.generation.generator import generate_answer
+from app.ingestion.pipeline import ingest_pdf
 from app.retrieval.hybrid import hybrid_search
 from app.retrieval.reranker import rerank
 from app.retrieval.vector import vector_search
@@ -33,9 +35,24 @@ app = FastAPI(
     ),
 )
 
+def get_allowed_origins() -> list[str]:
+    """Return allowed CORS origins for local Vite dev and optional cloud deployment."""
+    origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+    extra = os.getenv("FRONTEND_ORIGIN", "").strip()
+    if extra:
+        for item in extra.split(","):
+            cleaned = item.strip().rstrip("/")
+            if cleaned and cleaned not in origins:
+                origins.append(cleaned)
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -52,6 +69,20 @@ class HealthResponse(BaseModel):
     status: str
     documents: int
     chunks: int
+
+
+class DocumentItem(BaseModel):
+    id: int
+    filename: str
+    chunk_count: int
+    created_at: str
+
+
+class IngestResponse(BaseModel):
+    filename: str
+    chunks_inserted: int
+    skipped: bool
+    duration_sec: float
 
 
 class QueryRequest(BaseModel):
@@ -163,6 +194,75 @@ def health_check() -> HealthResponse:
         ) from exc
 
     return HealthResponse(status="ok", documents=doc_count, chunks=chunk_count)
+
+
+@app.get("/documents", response_model=list[DocumentItem])
+def list_documents() -> list[DocumentItem]:
+    """List indexed documents and their chunk counts."""
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        d.id,
+                        d.filename,
+                        COUNT(c.id) AS chunk_count,
+                        d.created_at
+                    FROM documents d
+                    LEFT JOIN chunks c ON c.document_id = d.id
+                    GROUP BY d.id, d.filename, d.created_at
+                    ORDER BY d.created_at DESC;
+                    """
+                )
+                rows = cur.fetchall()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Failed to list documents: {exc}",
+        ) from exc
+
+    return [
+        DocumentItem(
+            id=int(row[0]),
+            filename=str(row[1]),
+            chunk_count=int(row[2]),
+            created_at=row[3].isoformat() if hasattr(row[3], "isoformat") else str(row[3]),
+        )
+        for row in rows
+    ]
+
+
+@app.post("/ingest", response_model=IngestResponse)
+async def ingest_uploaded_pdf(
+    file: UploadFile = File(...),
+    force: bool = Form(False),
+) -> IngestResponse:
+    """Upload a PDF file and ingest it into PostgreSQL (parse -> chunk -> embed)."""
+    raw_name = Path(file.filename or "").name
+    if not raw_name or not raw_name.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
+
+    data_dir = PROJECT_ROOT / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = data_dir / raw_name
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+
+    dest_path.write_bytes(content)
+
+    try:
+        init_db()
+        summary = ingest_pdf(dest_path, force=force)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"PDF ingestion failed: {exc}",
+        ) from exc
+
+    return IngestResponse(**summary)
 
 
 @app.post("/query", response_model=QueryResponse)
