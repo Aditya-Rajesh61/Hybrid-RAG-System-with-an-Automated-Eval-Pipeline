@@ -243,7 +243,7 @@ async def ingest_uploaded_pdf(
     if not raw_name or not raw_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
 
-    data_dir = PROJECT_ROOT / "data"
+    data_dir = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / "data")))
     data_dir.mkdir(parents=True, exist_ok=True)
     dest_path = data_dir / raw_name
 
