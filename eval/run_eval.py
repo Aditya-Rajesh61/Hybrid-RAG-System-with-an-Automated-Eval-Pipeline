@@ -43,9 +43,9 @@ def post_query_with_retry(
                 )
             resp.raise_for_status()
             return resp.json()
-        except (httpx.HTTPStatusError, httpx.TimeoutException) as exc:
+        except (httpx.HTTPStatusError, httpx.TransportError) as exc:
             last_exc = exc
-            is_retryable = isinstance(exc, httpx.TimeoutException) or (
+            is_retryable = isinstance(exc, httpx.TransportError) or (
                 isinstance(exc, httpx.HTTPStatusError)
                 and exc.response.status_code in (429, 502, 503, 504)
             )
