@@ -19,8 +19,8 @@ load_dotenv()
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
-RETRY_DELAY_SECONDS = 1.0
-HTTP_TIMEOUT_MS = 20_000
+RETRY_DELAYS_SECONDS = (2.0, 5.0)
+HTTP_TIMEOUT_MS = 30_000
 
 SYSTEM_INSTRUCTION = (
     "You are a precise document intelligence assistant. "
@@ -80,15 +80,28 @@ def format_context_blocks(chunks: list[dict[str, Any]]) -> str:
 
 
 def _is_transient_error(exc: Exception) -> bool:
-    """Return True for transient Gemini errors (503/504/timeout) that warrant retry/fallback."""
+    """Return True for transient Gemini errors (429/503/504/timeout) that warrant retry/fallback."""
     if isinstance(exc, TimeoutError):
         return True
-    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) in (503, 504):
+    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) in (429, 503, 504):
         return True
     message = str(exc).upper()
     return any(
         token in message
-        for token in ("503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED", "TIMED OUT", "TIMEOUT")
+        for token in (
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "503",
+            "UNAVAILABLE",
+            "504",
+            "DEADLINE_EXCEEDED",
+            "TIMED OUT",
+            "TIMEOUT",
+            "DISCONNECTED",
+            "REMOTEPROTOCOL",
+            "CONNECTION",
+            "RESET",
+        )
     )
 
 
@@ -140,19 +153,27 @@ def generate_answer(question: str, chunks: list[dict[str, Any]]) -> dict[str, An
     used_model = primary_model
 
     start = time.perf_counter()
-    try:
-        response = _call_gemini(client, primary_model, user_prompt)
-    except Exception as first_exc:
-        if not _is_transient_error(first_exc):
-            raise
-        time.sleep(RETRY_DELAY_SECONDS)
+    response = None
+    last_exc: Exception | None = None
+
+    for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
         try:
             response = _call_gemini(client, primary_model, user_prompt)
-        except Exception as retry_exc:
-            if not _is_transient_error(retry_exc) or fallback_model == primary_model:
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if not _is_transient_error(exc):
                 raise
+            if attempt < len(RETRY_DELAYS_SECONDS):
+                time.sleep(RETRY_DELAYS_SECONDS[attempt])
+
+    if response is None:
+        if fallback_model != primary_model:
             used_model = fallback_model
             response = _call_gemini(client, fallback_model, user_prompt)
+        elif last_exc is not None:
+            raise last_exc
 
     generation_ms = round((time.perf_counter() - start) * 1000, 2)
     answer = (response.text or "").strip() or INSUFFICIENT_CONTEXT_ANSWER
