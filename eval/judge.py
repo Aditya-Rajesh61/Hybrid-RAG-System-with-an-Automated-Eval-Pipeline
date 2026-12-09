@@ -20,8 +20,8 @@ load_dotenv(PROJECT_ROOT / ".env")
 load_dotenv()
 
 DEFAULT_JUDGE_MODEL = "gemini-3.5-flash-lite"
-HTTP_TIMEOUT_MS = 20_000
-RETRY_DELAY_SECONDS = 1.5
+HTTP_TIMEOUT_MS = 30_000
+RETRY_DELAYS_SECONDS = (2.0, 5.0)
 
 JUDGE_SYSTEM_INSTRUCTION = (
     "You are an impartial, strict RAG evaluation judge. "
@@ -139,21 +139,26 @@ def judge_answer(
         response_mime_type="application/json",
     )
 
-    try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=config,
-        )
-    except Exception as first_exc:
-        if not _is_transient_error(first_exc):
-            raise
-        time.sleep(RETRY_DELAY_SECONDS)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=config,
-        )
+    response = None
+    last_exc: Exception | None = None
+    for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
+            )
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if not _is_transient_error(exc):
+                raise
+            if attempt < len(RETRY_DELAYS_SECONDS):
+                time.sleep(RETRY_DELAYS_SECONDS[attempt])
+
+    if response is None and last_exc is not None:
+        raise last_exc
 
     raw_text = (response.text or "").strip()
     try:
