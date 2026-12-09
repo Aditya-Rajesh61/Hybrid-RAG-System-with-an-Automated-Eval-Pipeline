@@ -22,6 +22,44 @@ from judge import judge_answer  # noqa: E402
 
 MODES: tuple[str, ...] = ("vector", "hybrid", "hybrid_rerank")
 CITATION_RE = re.compile(r"\[\d+\]")
+QUERY_RETRY_DELAYS = (3.0, 6.0, 10.0)
+
+
+def post_query_with_retry(
+    client: httpx.Client,
+    url: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Call POST /query with retry/backoff on transient 429/502/503/504 errors."""
+    last_exc: Exception | None = None
+    for attempt in range(len(QUERY_RETRY_DELAYS) + 1):
+        try:
+            resp = client.post(url, json=payload)
+            if resp.status_code in (429, 502, 503, 504):
+                raise httpx.HTTPStatusError(
+                    f"Transient HTTP {resp.status_code}: {resp.text[:200]}",
+                    request=resp.request,
+                    response=resp,
+                )
+            resp.raise_for_status()
+            return resp.json()
+        except (httpx.HTTPStatusError, httpx.TimeoutException) as exc:
+            last_exc = exc
+            is_retryable = isinstance(exc, httpx.TimeoutException) or (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code in (429, 502, 503, 504)
+            )
+            if not is_retryable or attempt >= len(QUERY_RETRY_DELAYS):
+                raise
+            delay = QUERY_RETRY_DELAYS[attempt]
+            print(
+                f"    [retry {attempt + 1}/{len(QUERY_RETRY_DELAYS)}] "
+                f"transient error ({exc}); waiting {delay:.0f}s..."
+            )
+            time.sleep(delay)
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def has_context_term_hit(
@@ -173,7 +211,7 @@ def main() -> int:
     parser.add_argument(
         "--sleep",
         type=float,
-        default=1.5,
+        default=2.5,
         help="Delay in seconds between API requests for rate-limit safety.",
     )
     args = parser.parse_args()
@@ -210,16 +248,15 @@ def main() -> int:
                 expected_terms = list(item.get("expected_terms") or [])
                 should_refuse = bool(item.get("should_refuse", False))
 
-                resp = client.post(
+                payload = post_query_with_retry(
+                    client,
                     f"{base_url}/query",
-                    json={
+                    {
                         "question": question,
                         "top_k": args.top_k,
                         "mode": mode,
                     },
                 )
-                resp.raise_for_status()
-                payload = resp.json()
 
                 answer = str(payload.get("answer") or "")
                 sources = list(payload.get("sources") or [])
