@@ -7,3 +7,4 @@ langchain-text-splitters
 python-dotenv
 sentence-transformers
 google-genai
+python-multipart
