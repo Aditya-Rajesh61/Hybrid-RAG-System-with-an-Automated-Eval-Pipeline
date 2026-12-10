@@ -70,7 +70,9 @@ export default function Workspace({
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [forceIngest, setForceIngest] = useState(false);
+  const [enableOcr, setEnableOcr] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [uploadStatus, setUploadStatus] = useState(null);
 
   const [mode, setMode] = useState("hybrid_rerank");
@@ -111,17 +113,29 @@ export default function Workspace({
 
     setUploading(true);
     setUploadStatus(null);
+    setUploadProgress({ detail: `Uploading ${selectedFile.name}…`, progress: 0 });
     try {
-      const res = await uploadPdf(selectedFile, forceIngest);
+      const res = await uploadPdf(selectedFile, {
+        force: forceIngest,
+        enableOcr,
+        onProgress: (job) => {
+          setUploadProgress({
+            detail: job.detail || "Processing…",
+            progress: typeof job.progress === "number" ? job.progress : 0,
+          });
+        },
+      });
       if (res.skipped) {
         setUploadStatus({
           type: "info",
           text: `${res.filename} is already indexed (enable Force to re-ingest).`,
         });
       } else {
+        const ocrNote =
+          res.ocr_pages > 0 ? ` · ${res.ocr_pages} page${res.ocr_pages === 1 ? "" : "s"} OCR'd` : "";
         setUploadStatus({
           type: "ok",
-          text: `Indexed ${res.filename}: ${res.chunks_inserted} chunks in ${res.duration_sec}s.`,
+          text: `Indexed ${res.filename}: ${res.chunks_inserted} chunks${ocrNote} in ${res.duration_sec}s.`,
         });
       }
       setSelectedFile(null);
@@ -134,6 +148,7 @@ export default function Workspace({
       });
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -255,25 +270,56 @@ export default function Workspace({
                 </span>
               </label>
 
-              <div className="upload-controls">
+              <div className="upload-options">
                 <label className="checkbox-row">
                   <input
                     type="checkbox"
                     checked={forceIngest}
+                    disabled={uploading}
                     onChange={(e) => setForceIngest(e.target.checked)}
                   />
                   <span>Force re-ingest</span>
                 </label>
 
-                <button
-                  type="submit"
-                  className="btn-secondary"
-                  disabled={!selectedFile || uploading}
+                <label
+                  className="checkbox-row"
+                  title="Run Gemini Vision OCR on scanned or image-only pages (slower)"
                 >
-                  {uploading ? "Ingesting…" : "Upload & Index"}
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={enableOcr}
+                    disabled={uploading}
+                    onChange={(e) => setEnableOcr(e.target.checked)}
+                  />
+                  <span>OCR image / scanned pages</span>
+                </label>
               </div>
+
+              <button
+                type="submit"
+                className="btn-secondary upload-submit"
+                disabled={!selectedFile || uploading}
+              >
+                {uploading ? "Ingesting…" : "Upload & Index"}
+              </button>
             </form>
+
+            {uploading && uploadProgress && (
+              <div className="progress-box">
+                <div className="progress-head">
+                  <span className="progress-detail">{uploadProgress.detail}</span>
+                  <span className="mono muted small">
+                    {uploadProgress.progress}%
+                  </span>
+                </div>
+                <div className="progress-track" role="progressbar" aria-valuenow={uploadProgress.progress} aria-valuemin={0} aria-valuemax={100}>
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${Math.max(4, uploadProgress.progress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             {uploadStatus && (
               <p className={`notice notice-${uploadStatus.type}`}>

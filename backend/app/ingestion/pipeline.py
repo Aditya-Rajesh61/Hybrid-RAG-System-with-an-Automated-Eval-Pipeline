@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,8 @@ from app.ingestion.chunker import chunk_markdown
 from app.ingestion.embedder import embed_texts
 from app.ingestion.parser import parse_pdf_to_markdown
 
+ProgressCallback = Callable[[str, str, int | None], None]
+
 
 def compute_file_sha256(file_path: Path, chunk_bytes: int = 65536) -> str:
     """Compute the SHA-256 hex digest of a file."""
@@ -25,7 +28,13 @@ def compute_file_sha256(file_path: Path, chunk_bytes: int = 65536) -> str:
     return digest.hexdigest()
 
 
-def ingest_pdf(pdf_path: str | Path, force: bool = False) -> dict[str, Any]:
+def ingest_pdf(
+    pdf_path: str | Path,
+    force: bool = False,
+    *,
+    enable_ocr: bool = False,
+    on_progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
     """Parse, chunk, embed, and store a PDF document in PostgreSQL.
 
     Skips files whose SHA-256 hash already exists in ``documents`` unless
@@ -35,10 +44,13 @@ def ingest_pdf(pdf_path: str | Path, force: bool = False) -> dict[str, Any]:
     Args:
         pdf_path: Path to the PDF file to ingest.
         force: If True, re-ingest even if the file hash already exists.
+        enable_ocr: If True, run selective Gemini Vision OCR on image-only or
+            scanned pages.
+        on_progress: Optional callback ``(stage, detail, pct)`` for live status.
 
     Returns:
-        Summary dictionary with ``filename``, ``chunks_inserted``, ``skipped``,
-        and ``duration_sec``.
+        Summary dictionary with ``filename``, ``chunks_inserted``, ``ocr_pages``,
+        ``skipped``, and ``duration_sec``.
     """
     start = time.perf_counter()
     path = Path(pdf_path).expanduser().resolve()
@@ -46,6 +58,9 @@ def ingest_pdf(pdf_path: str | Path, force: bool = False) -> dict[str, Any]:
         raise FileNotFoundError(f"PDF file not found: {path}")
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a .pdf file, got: {path.name}")
+
+    if on_progress:
+        on_progress("checking", f"Checking {path.name}…", 2)
 
     file_hash = compute_file_sha256(path)
 
@@ -60,18 +75,35 @@ def ingest_pdf(pdf_path: str | Path, force: bool = False) -> dict[str, Any]:
                     return {
                         "filename": path.name,
                         "chunks_inserted": 0,
+                        "ocr_pages": 0,
                         "skipped": True,
                         "duration_sec": round(time.perf_counter() - start, 2),
                     }
 
-    pages = parse_pdf_to_markdown(path)
+    pages = parse_pdf_to_markdown(
+        path,
+        enable_ocr=enable_ocr,
+        on_progress=on_progress,
+    )
+    ocr_pages = sum(1 for p in pages if p.get("ocr"))
+
+    if on_progress:
+        on_progress("chunking", f"Chunking {len(pages)} pages…", 52)
     chunks = chunk_markdown(pages, filename=path.name)
-    embeddings = embed_texts([chunk.content for chunk in chunks])
+    del pages
+
+    embeddings = embed_texts(
+        [chunk.content for chunk in chunks],
+        on_progress=on_progress,
+    )
 
     if len(embeddings) != len(chunks):
         raise RuntimeError(
             f"Embedding count mismatch: {len(embeddings)} != {len(chunks)}"
         )
+
+    if on_progress:
+        on_progress("storing", f"Saving {len(chunks)} chunks to PostgreSQL…", 94)
 
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -122,6 +154,7 @@ def ingest_pdf(pdf_path: str | Path, force: bool = False) -> dict[str, Any]:
     return {
         "filename": path.name,
         "chunks_inserted": len(chunks),
+        "ocr_pages": ocr_pages,
         "skipped": False,
         "duration_sec": round(time.perf_counter() - start, 2),
     }
