@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import threading
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -22,14 +25,23 @@ from app.retrieval.reranker import rerank
 from app.retrieval.vector import vector_search
 
 RetrievalMode = Literal["vector", "hybrid", "hybrid_rerank"]
+IngestJobState = Literal["queued", "running", "done", "error"]
 
 DEFAULT_RERANK_SCORE_THRESHOLD = 3.0
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming chunks
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+JOB_TTL_SECONDS = 3600
+
 REFUSAL_MESSAGE = (
     "I could not find enough relevant information in the uploaded documents "
     "to answer this question."
 )
 
 logger = logging.getLogger(__name__)
+
+_INGEST_JOBS_LOCK = threading.Lock()
+_INGEST_JOBS: dict[str, dict[str, Any]] = {}
 
 
 @asynccontextmanager
@@ -44,13 +56,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Hybrid RAG API",
-    version="0.2.0",
+    version="0.3.0",
     description=(
         "Document Intelligence & Hybrid RAG engine supporting dense vector search, "
-        "hybrid RRF (pgvector + tsvector), cross-encoder reranking, and confidence refusal."
+        "hybrid RRF (pgvector + tsvector), cross-encoder reranking, confidence refusal, "
+        "async large-PDF ingestion, and optional Gemini Vision OCR."
     ),
     lifespan=lifespan,
 )
+
 
 def get_allowed_origins() -> list[str]:
     """Return allowed CORS origins for local Vite dev and optional cloud deployment."""
@@ -98,8 +112,20 @@ class DocumentItem(BaseModel):
 class IngestResponse(BaseModel):
     filename: str
     chunks_inserted: int
+    ocr_pages: int = 0
     skipped: bool
     duration_sec: float
+
+
+class IngestJobStatus(BaseModel):
+    job_id: str
+    filename: str
+    status: IngestJobState
+    stage: str
+    detail: str
+    progress: int = 0
+    result: IngestResponse | None = None
+    error: str | None = None
 
 
 class QueryRequest(BaseModel):
@@ -148,6 +174,96 @@ class QueryResponse(BaseModel):
     answer: str
     sources: list[SourceItem]
     latency: LatencyMetrics
+
+
+def _prune_old_jobs(now: float) -> None:
+    expired = [
+        jid
+        for jid, job in _INGEST_JOBS.items()
+        if job["status"] in ("done", "error")
+        and (now - job["updated_at"]) > JOB_TTL_SECONDS
+    ]
+    for jid in expired:
+        _INGEST_JOBS.pop(jid, None)
+
+
+def _update_job(job_id: str, **fields: Any) -> None:
+    with _INGEST_JOBS_LOCK:
+        job = _INGEST_JOBS.get(job_id)
+        if job is not None:
+            job.update(fields)
+            job["updated_at"] = time.time()
+
+
+def _serialize_job(job: dict[str, Any]) -> IngestJobStatus:
+    return IngestJobStatus(
+        job_id=job["job_id"],
+        filename=job["filename"],
+        status=job["status"],
+        stage=job["stage"],
+        detail=job["detail"],
+        progress=int(job["progress"]),
+        result=job["result"],
+        error=job["error"],
+    )
+
+
+def _run_ingest_worker(
+    job_id: str,
+    dest_path: Path,
+    job_dir: Path,
+    *,
+    force: bool,
+    enable_ocr: bool,
+) -> None:
+    """Background worker that ingests a PDF and updates live job progress."""
+
+    def on_progress(stage: str, detail: str, pct: int | None) -> None:
+        updates: dict[str, Any] = {
+            "status": "running",
+            "stage": stage,
+            "detail": detail,
+        }
+        if pct is not None:
+            updates["progress"] = max(0, min(99, int(pct)))
+        _update_job(job_id, **updates)
+
+    try:
+        _update_job(
+            job_id,
+            status="running",
+            stage="starting",
+            detail="Initializing database connection…",
+            progress=1,
+        )
+        init_db()
+        summary = ingest_pdf(
+            dest_path,
+            force=force,
+            enable_ocr=enable_ocr,
+            on_progress=on_progress,
+        )
+        _update_job(
+            job_id,
+            status="done",
+            stage="done",
+            detail="Ingestion complete.",
+            progress=100,
+            result=IngestResponse(**summary),
+            error=None,
+        )
+    except Exception as exc:
+        logger.exception("Background ingestion failed for job %s", job_id)
+        _update_job(
+            job_id,
+            status="error",
+            stage="error",
+            detail="Ingestion failed.",
+            error=str(exc),
+        )
+    finally:
+        # Clean up temporary upload directory so ephemeral cloud disk never fills up
+        shutil.rmtree(job_dir, ignore_errors=True)
 
 
 def _extract_page_number(metadata: dict[str, Any]) -> int | None:
@@ -250,36 +366,98 @@ def list_documents() -> list[DocumentItem]:
     ]
 
 
-@app.post("/ingest", response_model=IngestResponse)
+@app.post(
+    "/ingest",
+    response_model=IngestJobStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def ingest_uploaded_pdf(
     file: UploadFile = File(...),
     force: bool = Form(False),
-) -> IngestResponse:
-    """Upload a PDF file and ingest it into PostgreSQL (parse -> chunk -> embed)."""
+    enable_ocr: bool = Form(False),
+) -> IngestJobStatus:
+    """Stream an uploaded PDF to disk and start async ingestion in the background.
+
+    Poll ``GET /ingest/status/{job_id}`` for live progress and final results.
+    """
     raw_name = Path(file.filename or "").name
     if not raw_name or not raw_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
 
+    job_id = uuid.uuid4().hex
     data_dir = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / "data")))
-    data_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = data_dir / raw_name
+    job_dir = data_dir / f"_job_{job_id}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = job_dir / raw_name
 
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
-
-    dest_path.write_bytes(content)
-
+    total_bytes = 0
     try:
-        init_db()
-        summary = ingest_pdf(dest_path, force=force)
+        with dest_path.open("wb") as out_file:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"PDF exceeds the {MAX_UPLOAD_MB} MB upload limit.",
+                    )
+                out_file.write(chunk)
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
     except Exception as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(
             status_code=500,
-            detail=f"PDF ingestion failed: {exc}",
+            detail=f"Failed to receive uploaded PDF: {exc}",
         ) from exc
+    finally:
+        await file.close()
 
-    return IngestResponse(**summary)
+    if total_bytes == 0:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+
+    now = time.time()
+    job_record: dict[str, Any] = {
+        "job_id": job_id,
+        "filename": raw_name,
+        "status": "queued",
+        "stage": "queued",
+        "detail": f"Uploaded {raw_name} ({round(total_bytes / (1024 * 1024), 1)} MB). Starting…",
+        "progress": 0,
+        "result": None,
+        "error": None,
+        "updated_at": now,
+    }
+    with _INGEST_JOBS_LOCK:
+        _prune_old_jobs(now)
+        _INGEST_JOBS[job_id] = job_record
+
+    worker = threading.Thread(
+        target=_run_ingest_worker,
+        args=(job_id, dest_path, job_dir),
+        kwargs={"force": force, "enable_ocr": enable_ocr},
+        daemon=True,
+    )
+    worker.start()
+
+    return _serialize_job(job_record)
+
+
+@app.get("/ingest/status/{job_id}", response_model=IngestJobStatus)
+def get_ingest_status(job_id: str) -> IngestJobStatus:
+    """Return live progress and completion status for a background ingestion job."""
+    with _INGEST_JOBS_LOCK:
+        job = _INGEST_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Ingestion job not found (it may have expired or the server restarted).",
+            )
+        return _serialize_job(job)
 
 
 @app.post("/query", response_model=QueryResponse)

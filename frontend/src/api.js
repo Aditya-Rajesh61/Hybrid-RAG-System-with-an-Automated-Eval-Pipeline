@@ -1,6 +1,9 @@
 export const API_BASE_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
+const POLL_INTERVAL_MS = 1500;
+const MAX_CONSECUTIVE_POLL_ERRORS = 4;
+
 async function parseJsonOrThrow(response) {
   const text = await response.text();
   let data = null;
@@ -17,6 +20,10 @@ async function parseJsonOrThrow(response) {
   return data;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function fetchHealth() {
   const res = await fetch(`${API_BASE_URL}/health`);
   return parseJsonOrThrow(res);
@@ -27,16 +34,61 @@ export async function fetchDocuments() {
   return parseJsonOrThrow(res);
 }
 
-export async function uploadPdf(file, force = false) {
+export async function fetchIngestStatus(jobId) {
+  const res = await fetch(`${API_BASE_URL}/ingest/status/${jobId}`);
+  return parseJsonOrThrow(res);
+}
+
+export async function uploadPdf(
+  file,
+  { force = false, enableOcr = false, onProgress } = {}
+) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("force", String(force));
+  formData.append("enable_ocr", String(enableOcr));
 
-  const res = await fetch(`${API_BASE_URL}/ingest`, {
+  const startRes = await fetch(`${API_BASE_URL}/ingest`, {
     method: "POST",
     body: formData,
   });
-  return parseJsonOrThrow(res);
+  const initial = await parseJsonOrThrow(startRes);
+
+  // Backwards compatibility if an older sync backend responds directly
+  if (!initial?.job_id) {
+    return initial;
+  }
+
+  if (onProgress) {
+    onProgress(initial);
+  }
+
+  let consecutiveErrors = 0;
+  while (true) {
+    await sleep(POLL_INTERVAL_MS);
+    let job;
+    try {
+      job = await fetchIngestStatus(initial.job_id);
+      consecutiveErrors = 0;
+    } catch (err) {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+        throw err;
+      }
+      continue;
+    }
+
+    if (onProgress) {
+      onProgress(job);
+    }
+
+    if (job.status === "done") {
+      return job.result;
+    }
+    if (job.status === "error") {
+      throw new Error(job.error || "PDF ingestion failed.");
+    }
+  }
 }
 
 export async function queryDocuments({ question, mode = "hybrid_rerank", top_k = 5 }) {

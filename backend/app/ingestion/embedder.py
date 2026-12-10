@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -19,8 +21,13 @@ load_dotenv()
 
 DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
 DEFAULT_EMBEDDING_DIM = 384
-HTTP_TIMEOUT_MS = 30_000
-RETRY_DELAYS_SECONDS = (2.0, 5.0)
+DEFAULT_BATCH_SIZE = 32
+HTTP_TIMEOUT_MS = 45_000
+INTER_BATCH_SLEEP_SECONDS = 0.35
+TRANSIENT_RETRY_DELAYS = (2.0, 5.0, 12.0)
+RATE_LIMIT_RETRY_DELAYS = (12.0, 25.0, 45.0, 65.0)
+
+ProgressCallback = Callable[[str, str, int | None], None]
 
 
 def get_embedding_model_name() -> str:
@@ -62,11 +69,17 @@ def get_embedder_client() -> genai.Client:
     return _build_client(api_key)
 
 
+def _is_rate_limit_error(exc: Exception) -> bool:
+    if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) == 429:
+        return True
+    msg = str(exc).upper()
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
+
+
 def _is_transient_error(exc: Exception) -> bool:
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, TimeoutError) or _is_rate_limit_error(exc):
         return True
     if isinstance(exc, genai_errors.APIError) and getattr(exc, "code", None) in (
-        429,
         503,
         504,
     ):
@@ -75,8 +88,6 @@ def _is_transient_error(exc: Exception) -> bool:
     return any(
         token in msg
         for token in (
-            "429",
-            "RESOURCE_EXHAUSTED",
             "503",
             "504",
             "UNAVAILABLE",
@@ -90,6 +101,13 @@ def _is_transient_error(exc: Exception) -> bool:
     )
 
 
+def _extract_retry_seconds(exc: Exception) -> float | None:
+    match = re.search(r"retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s", str(exc), re.I)
+    if match:
+        return min(float(match.group(1)) + 1.5, 70.0)
+    return None
+
+
 def _l2_normalize(values: list[float]) -> list[float]:
     norm = math.sqrt(sum(v * v for v in values))
     if norm == 0.0:
@@ -101,6 +119,7 @@ def _embed_batch(
     contents: list[str],
     *,
     task_type: str,
+    on_wait: Callable[[float], None] | None = None,
 ) -> list[list[float]]:
     client = get_embedder_client()
     model_name = get_embedding_model_name()
@@ -112,7 +131,10 @@ def _embed_batch(
 
     response = None
     last_exc: Exception | None = None
-    for attempt in range(len(RETRY_DELAYS_SECONDS) + 1):
+    rate_limit_attempts = 0
+    transient_attempts = 0
+
+    while True:
         try:
             response = client.models.embed_content(
                 model=model_name,
@@ -125,8 +147,24 @@ def _embed_batch(
             last_exc = exc
             if not _is_transient_error(exc):
                 raise
-            if attempt < len(RETRY_DELAYS_SECONDS):
-                time.sleep(RETRY_DELAYS_SECONDS[attempt])
+
+            if _is_rate_limit_error(exc):
+                if rate_limit_attempts >= len(RATE_LIMIT_RETRY_DELAYS):
+                    raise
+                wait_s = (
+                    _extract_retry_seconds(exc)
+                    or RATE_LIMIT_RETRY_DELAYS[rate_limit_attempts]
+                )
+                rate_limit_attempts += 1
+            else:
+                if transient_attempts >= len(TRANSIENT_RETRY_DELAYS):
+                    raise
+                wait_s = TRANSIENT_RETRY_DELAYS[transient_attempts]
+                transient_attempts += 1
+
+            if on_wait:
+                on_wait(wait_s)
+            time.sleep(wait_s)
 
     if response is None and last_exc is not None:
         raise last_exc
@@ -135,12 +173,21 @@ def _embed_batch(
     return [_l2_normalize(list(item.values)) for item in embeddings]
 
 
-def embed_texts(texts: list[str], batch_size: int = 64) -> list[list[float]]:
+def embed_texts(
+    texts: list[str],
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    *,
+    on_progress: ProgressCallback | None = None,
+) -> list[list[float]]:
     """Generate L2-normalized dense embeddings for a batch of document chunks.
+
+    Includes inter-batch pacing and automatic rate-limit backoff so large PDFs
+    (100+ pages / 1,000+ chunks) complete reliably on Gemini free-tier quotas.
 
     Args:
         texts: List of text strings to encode.
         batch_size: Number of texts per Gemini API batch request.
+        on_progress: Optional callback ``(stage, detail, pct)`` for live status.
 
     Returns:
         List of float embedding vectors aligned with ``texts``.
@@ -148,10 +195,38 @@ def embed_texts(texts: list[str], batch_size: int = 64) -> list[list[float]]:
     if not texts:
         return []
 
+    total_batches = math.ceil(len(texts) / batch_size)
     results: list[list[float]] = []
-    for start in range(0, len(texts), batch_size):
+
+    for batch_idx, start in enumerate(range(0, len(texts), batch_size), start=1):
         batch = texts[start : start + batch_size]
-        results.extend(_embed_batch(batch, task_type="RETRIEVAL_DOCUMENT"))
+        pct = 55 + int(((batch_idx - 1) / total_batches) * 35)
+        if on_progress:
+            on_progress(
+                "embedding",
+                f"Embedding batch {batch_idx}/{total_batches} ({len(texts)} chunks)…",
+                pct,
+            )
+
+        def _notify_wait(wait_s: float, idx: int = batch_idx, p: int = pct) -> None:
+            if on_progress:
+                on_progress(
+                    "embedding",
+                    f"API rate limit — waiting {int(round(wait_s))}s before batch {idx}/{total_batches}…",
+                    p,
+                )
+
+        results.extend(
+            _embed_batch(
+                batch,
+                task_type="RETRIEVAL_DOCUMENT",
+                on_wait=_notify_wait,
+            )
+        )
+
+        if batch_idx < total_batches:
+            time.sleep(INTER_BATCH_SLEEP_SECONDS)
+
     return results
 
 
