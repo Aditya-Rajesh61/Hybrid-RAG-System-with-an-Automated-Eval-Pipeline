@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -26,6 +29,19 @@ REFUSAL_MESSAGE = (
     "to answer this question."
 )
 
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Ensure pgvector extension, tables, and indexes exist on startup."""
+    try:
+        init_db()
+    except Exception as exc:
+        logger.warning("Startup init_db() failed (will retry on ingest): %s", exc)
+    yield
+
+
 app = FastAPI(
     title="Hybrid RAG API",
     version="0.2.0",
@@ -33,6 +49,7 @@ app = FastAPI(
         "Document Intelligence & Hybrid RAG engine supporting dense vector search, "
         "hybrid RRF (pgvector + tsvector), cross-encoder reranking, and confidence refusal."
     ),
+    lifespan=lifespan,
 )
 
 def get_allowed_origins() -> list[str]:
