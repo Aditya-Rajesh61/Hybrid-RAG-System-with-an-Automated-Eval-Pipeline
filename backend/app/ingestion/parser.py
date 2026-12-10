@@ -1,10 +1,11 @@
-"""PDF-to-Markdown parser backed by pymupdf4llm."""
+"""PDF-to-Markdown parser backed by pymupdf4llm with native PyMuPDF text fallback."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import TypedDict
 
+import pymupdf
 import pymupdf4llm
 
 
@@ -21,6 +22,11 @@ def parse_pdf_to_markdown(
     use_layout: bool = False,
 ) -> list[PageMarkdown]:
     """Convert a PDF file into per-page Markdown with exact 1-based page numbers.
+
+    Uses ``pymupdf4llm`` to preserve tables and headings, and automatically falls
+    back to PyMuPDF's native ``page.get_text("text")`` on any page where
+    ``pymupdf4llm`` drops selectable text (common in PowerPoint slides with
+    full-page background graphics or gradients).
 
     Args:
         pdf_path: Path to the input PDF file.
@@ -49,11 +55,24 @@ def parse_pdf_to_markdown(
 
     raw_pages = pymupdf4llm.to_markdown(str(path), **kwargs)
 
+    # Extract plain selectable text per page as a fast safety net (<1ms/page)
+    plain_pages: list[str] = []
+    with pymupdf.open(str(path)) as doc:
+        for page in doc:
+            plain_pages.append((page.get_text("text") or "").strip())
+
     pages: list[PageMarkdown] = []
     for idx, item in enumerate(raw_pages):
         metadata = item.get("metadata") or {}
         page_num = int(metadata.get("page", idx + 1))
-        text = str(item.get("text") or "")
-        pages.append({"page": page_num, "text": text})
+        md_text = str(item.get("text") or "").strip()
+
+        plain_text = plain_pages[idx] if idx < len(plain_pages) else ""
+        if plain_text and len(md_text) < 0.5 * len(plain_text):
+            chosen_text = plain_text
+        else:
+            chosen_text = md_text
+
+        pages.append({"page": page_num, "text": chosen_text})
 
     return pages
