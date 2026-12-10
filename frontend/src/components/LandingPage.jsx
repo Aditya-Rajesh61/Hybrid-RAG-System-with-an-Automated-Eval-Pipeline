@@ -26,13 +26,13 @@ export default function LandingPage({
 
       <main className="landing-main">
         <section className="hero">
-          <p className="eyebrow">POSTGRESQL PGVECTOR + TSVECTOR + CROSS-ENCODER</p>
+          <p className="eyebrow">POSTGRESQL PGVECTOR + TSVECTOR + RERANKING</p>
           <h1>Grounded question answering for dense, real-world PDFs.</h1>
           <p className="hero-copy">
             Parse long filings and technical manuals into page-indexed Markdown,
             retrieve candidates with parallel vector and keyword search fused via
-            Reciprocal Rank Fusion, rerank with a local cross-encoder, and inspect
-            every cited source before trusting an answer.
+            Reciprocal Rank Fusion, rerank for relevance with a refusal guardrail,
+            and inspect every cited source before trusting an answer.
           </p>
 
           <div className="hero-actions">
@@ -69,8 +69,8 @@ export default function LandingPage({
             <h2>Structured Ingestion</h2>
             <p>
               Converts PDFs into clean per-page Markdown with exact page numbers
-              and section headers, then embeds chunks locally with{" "}
-              <span className="mono">bge-small-en-v1.5</span>.
+              and section headers, then embeds chunks into 384-dim vectors with{" "}
+              <span className="mono">gemini-embedding-001</span>.
             </p>
           </article>
 
@@ -80,8 +80,8 @@ export default function LandingPage({
             <p>
               Runs <span className="mono">pgvector</span> cosine search and{" "}
               <span className="mono">tsvector</span> full-text search in parallel,
-              merges via RRF, and scores top 20 candidates with a local
-              cross-encoder.
+              merges via RRF, and scores top 20 candidates with a relevance
+              reranker.
             </p>
           </article>
 
