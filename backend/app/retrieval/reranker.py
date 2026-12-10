@@ -22,7 +22,7 @@ load_dotenv()
 DEFAULT_RERANKER_MODEL = "gemini-3.5-flash-lite"
 HTTP_TIMEOUT_MS = 30_000
 RETRY_DELAYS_SECONDS = (2.0, 5.0)
-MAX_SNIPPET_CHARS = 700
+MAX_SNIPPET_CHARS = 1500
 
 RERANK_SYSTEM_INSTRUCTION = (
     "You are a precise relevance reranker for document retrieval. "
