@@ -26,13 +26,13 @@ export default function LandingPage({
 
       <main className="landing-main">
         <section className="hero">
-          <p className="eyebrow">POSTGRESQL PGVECTOR + TSVECTOR + RERANKING</p>
-          <h1>Grounded question answering for dense, real-world PDFs.</h1>
+          <p className="eyebrow">DOCUMENT INTELLIGENCE</p>
+          <h1>Ask questions across your PDFs, with verifiable page citations.</h1>
           <p className="hero-copy">
-            Parse long filings and technical manuals into page-indexed Markdown,
-            retrieve candidates with parallel vector and keyword search fused via
-            Reciprocal Rank Fusion, rerank for relevance with a refusal guardrail,
-            and inspect every cited source before trusting an answer.
+            Upload financial reports, study notes, or scanned slides. Every
+            answer is grounded strictly in your uploaded documents with exact
+            page references—and clearly tells you when the answer isn&apos;t in
+            your files.
           </p>
 
           <div className="hero-actions">
@@ -51,48 +51,46 @@ export default function LandingPage({
               />
               {health ? (
                 <span className="mono">
-                  API connected · {health.documents} doc
-                  {health.documents === 1 ? "" : "s"} · {health.chunks} chunks
+                  Ready · {health.documents} doc
+                  {health.documents === 1 ? "" : "s"} indexed
                 </span>
               ) : (
                 <span className="mono">
-                  {healthError ? "API offline (start uvicorn on :8000)" : "Checking API…"}
+                  {healthError ? "Server waking up or offline" : "Connecting…"}
                 </span>
               )}
             </div>
           </div>
         </section>
 
-        <section className="pipeline-grid" aria-label="Pipeline architecture">
+        <section className="pipeline-grid" aria-label="How it works">
           <article className="pipeline-card">
             <span className="step-num mono">01</span>
-            <h2>Structured Ingestion</h2>
+            <h2>Quick Parse &amp; Deep OCR</h2>
             <p>
-              Converts PDFs into clean per-page Markdown with exact page numbers
-              and section headers, then embeds chunks into 384-dim vectors with{" "}
-              <span className="mono">gemini-embedding-001</span>.
+              Use Quick Parse for standard digital PDFs and long reports, or
+              enable Deep Scan (OCR) to read scanned pages, diagrams, and
+              handwritten slides.
             </p>
           </article>
 
           <article className="pipeline-card">
             <span className="step-num mono">02</span>
-            <h2>Hybrid Retrieval &amp; Reranking</h2>
+            <h2>Precision Search</h2>
             <p>
-              Runs <span className="mono">pgvector</span> cosine search and{" "}
-              <span className="mono">tsvector</span> full-text search in parallel,
-              merges via RRF, and scores top 20 candidates with a relevance
-              reranker.
+              Combines semantic understanding with exact keyword matching and
+              relevance reranking so both broad concepts and exact figures are
+              found accurately.
             </p>
           </article>
 
           <article className="pipeline-card">
             <span className="step-num mono">03</span>
-            <h2>Citations &amp; Refusal Guardrail</h2>
+            <h2>Cited, Grounded Answers</h2>
             <p>
-              Generates strictly grounded answers with inline{" "}
-              <span className="mono">[Page X]</span> citations and automatically
-              refuses out-of-domain queries when rerank confidence falls below
-              threshold.
+              Click any inline citation to jump straight to the exact source
+              page. Out-of-scope questions are automatically refused instead of
+              guessed.
             </p>
           </article>
         </section>

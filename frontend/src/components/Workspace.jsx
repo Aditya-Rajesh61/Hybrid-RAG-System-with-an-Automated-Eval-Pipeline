@@ -1,30 +1,40 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchDocuments, queryDocuments, uploadPdf } from "../api.js";
 
-const RETRIEVAL_MODES = [
+const PARSE_MODES = [
+  {
+    value: false,
+    label: "Quick Parse",
+    desc: "Fast extraction for digital PDFs & reports",
+  },
+  {
+    value: true,
+    label: "Deep Scan (OCR)",
+    desc: "Reads scanned pages, diagrams & handwritten slides",
+  },
+];
+
+const TECHNICAL_RETRIEVAL_MODES = [
   {
     value: "hybrid_rerank",
-    label: "Hybrid + Rerank",
-    tag: "v3",
-    desc: "pgvector + tsvector RRF, cross-encoder rerank, refusal guardrail",
+    label: "Precision (Hybrid + Rerank)",
+    desc: "Default: pgvector + tsvector RRF, Gemini reranker, refusal guardrail",
   },
   {
     value: "hybrid",
-    label: "Hybrid RRF",
-    tag: "v2",
-    desc: "Parallel pgvector cosine + tsvector full-text merged via RRF",
+    label: "Balanced (Hybrid RRF)",
+    desc: "Parallel pgvector + tsvector merged via Reciprocal Rank Fusion",
   },
   {
     value: "vector",
-    label: "Vector Only",
-    tag: "v1",
+    label: "Fast Search (Vector Only)",
     desc: "Dense pgvector cosine similarity baseline",
   },
 ];
 
 const SAMPLE_QUERIES = [
-  "What were PepsiCo's total Net Revenue and Operating Profit for 2025 and 2024?",
-  "What was PepsiCo's diluted earnings per share (EPS) for 2025 and 2024?",
+  "Summarize the key financial highlights and revenue figures.",
+  "What are the main risk factors mentioned in the document?",
   "What is the recipe for chocolate chip cookies?",
 ];
 
@@ -47,7 +57,7 @@ function renderAnswerWithCitations(answer, onSelectCitation) {
             type="button"
             className="citation-chip mono"
             onClick={() => onSelectCitation(num)}
-            title={`Inspect source [${num}]`}
+            title={`Jump to source [${num}]`}
           >
             [{num}]
           </button>
@@ -77,6 +87,8 @@ export default function Workspace({
 
   const [mode, setMode] = useState("hybrid_rerank");
   const [topK, setTopK] = useState(5);
+  const [showMoreInfo, setShowMoreInfo] = useState(false);
+
   const [question, setQuestion] = useState("");
   const [querying, setQuerying] = useState(false);
   const [queryError, setQueryError] = useState(null);
@@ -105,6 +117,15 @@ export default function Workspace({
     loadDocuments();
   }, []);
 
+  useEffect(() => {
+    if (!showMoreInfo) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") setShowMoreInfo(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showMoreInfo]);
+
   const activeResult = history[activeIndex] || null;
 
   const handleUpload = async (e) => {
@@ -128,14 +149,16 @@ export default function Workspace({
       if (res.skipped) {
         setUploadStatus({
           type: "info",
-          text: `${res.filename} is already indexed (enable Force to re-ingest).`,
+          text: `${res.filename} is already uploaded (check "Replace if already uploaded" to re-index).`,
         });
       } else {
         const ocrNote =
-          res.ocr_pages > 0 ? ` · ${res.ocr_pages} page${res.ocr_pages === 1 ? "" : "s"} OCR'd` : "";
+          res.ocr_pages > 0
+            ? ` · ${res.ocr_pages} page${res.ocr_pages === 1 ? "" : "s"} scanned with OCR`
+            : "";
         setUploadStatus({
           type: "ok",
-          text: `Indexed ${res.filename}: ${res.chunks_inserted} chunks${ocrNote} in ${res.duration_sec}s.`,
+          text: `Ready: ${res.filename} (${res.chunks_inserted} sections${ocrNote}) in ${res.duration_sec}s.`,
         });
       }
       setSelectedFile(null);
@@ -222,15 +245,22 @@ export default function Workspace({
               className={`status-dot ${health ? "ok" : "err"}`}
               aria-hidden="true"
             />
-            <span className="mono status-text">
+            <span className="status-text">
               {health
-                ? `${health.documents} doc${health.documents === 1 ? "" : "s"} · ${health.chunks} chunks`
-                : healthError || "API offline"}
+                ? `${health.documents} document${health.documents === 1 ? "" : "s"} ready`
+                : healthError || "Connecting…"}
             </span>
           </div>
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => setShowMoreInfo(true)}
+          >
+            More info
+          </button>
           <button
             type="button"
             className="btn-ghost"
@@ -249,7 +279,7 @@ export default function Workspace({
       </header>
 
       <div className="workspace-grid">
-        {/* LEFT RAIL: Ingestion + Retrieval Config */}
+        {/* LEFT RAIL: Upload & Documents */}
         <aside className="rail">
           <section className="panel">
             <div className="panel-header">
@@ -263,6 +293,7 @@ export default function Workspace({
                   ref={fileInputRef}
                   type="file"
                   accept=".pdf,application/pdf"
+                  disabled={uploading}
                   onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                 />
                 <span className="file-picker-label">
@@ -270,37 +301,46 @@ export default function Workspace({
                 </span>
               </label>
 
-              <div className="upload-options">
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={forceIngest}
-                    disabled={uploading}
-                    onChange={(e) => setForceIngest(e.target.checked)}
-                  />
-                  <span>Force re-ingest</span>
-                </label>
-
-                <label
-                  className="checkbox-row"
-                  title="Run Gemini Vision OCR on scanned or image-only pages (slower)"
-                >
-                  <input
-                    type="checkbox"
-                    checked={enableOcr}
-                    disabled={uploading}
-                    onChange={(e) => setEnableOcr(e.target.checked)}
-                  />
-                  <span>OCR image / scanned pages</span>
-                </label>
+              <div
+                className="mode-list"
+                role="radiogroup"
+                aria-label="PDF scan mode"
+              >
+                {PARSE_MODES.map((pm) => {
+                  const isActive = enableOcr === pm.value;
+                  return (
+                    <button
+                      key={pm.label}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      disabled={uploading}
+                      className={`mode-option ${isActive ? "active" : ""}`}
+                      onClick={() => setEnableOcr(pm.value)}
+                    >
+                      <span className="mode-label">{pm.label}</span>
+                      <span className="mode-desc">{pm.desc}</span>
+                    </button>
+                  );
+                })}
               </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={forceIngest}
+                  disabled={uploading}
+                  onChange={(e) => setForceIngest(e.target.checked)}
+                />
+                <span>Replace if already uploaded</span>
+              </label>
 
               <button
                 type="submit"
-                className="btn-secondary upload-submit"
+                className="btn-primary upload-submit"
                 disabled={!selectedFile || uploading}
               >
-                {uploading ? "Ingesting…" : "Upload & Index"}
+                {uploading ? "Processing…" : "Upload PDF"}
               </button>
             </form>
 
@@ -312,7 +352,13 @@ export default function Workspace({
                     {uploadProgress.progress}%
                   </span>
                 </div>
-                <div className="progress-track" role="progressbar" aria-valuenow={uploadProgress.progress} aria-valuemin={0} aria-valuemax={100}>
+                <div
+                  className="progress-track"
+                  role="progressbar"
+                  aria-valuenow={uploadProgress.progress}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
                   <div
                     className="progress-fill"
                     style={{ width: `${Math.max(4, uploadProgress.progress)}%` }}
@@ -331,7 +377,7 @@ export default function Workspace({
               {docsLoading ? (
                 <p className="muted small">Loading documents…</p>
               ) : documents.length === 0 ? (
-                <p className="muted small">No PDFs indexed yet.</p>
+                <p className="muted small">No PDFs uploaded yet.</p>
               ) : (
                 documents.map((doc) => (
                   <div key={doc.id} className="doc-row">
@@ -339,89 +385,48 @@ export default function Workspace({
                       {doc.filename}
                     </span>
                     <span className="mono muted small">
-                      {doc.chunk_count} chunks
+                      {doc.chunk_count}
                     </span>
                   </div>
                 ))
               )}
             </div>
           </section>
-
-          <section className="panel">
-            <div className="panel-header">
-              <h2>Retrieval Mode</h2>
-            </div>
-
-            <div className="mode-list" role="radiogroup" aria-label="Retrieval mode">
-              {RETRIEVAL_MODES.map((m) => (
-                <button
-                  key={m.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={mode === m.value}
-                  className={`mode-option ${mode === m.value ? "active" : ""}`}
-                  onClick={() => setMode(m.value)}
-                >
-                  <div className="mode-option-top">
-                    <span className="mode-label">{m.label}</span>
-                    <span className="mono mode-tag">{m.tag}</span>
-                  </div>
-                  <span className="mode-desc">{m.desc}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="topk-row">
-              <span className="small muted">Top-K chunks</span>
-              <div className="segmented">
-                {[3, 5, 8].map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`seg-btn mono ${topK === k ? "active" : ""}`}
-                    onClick={() => setTopK(k)}
-                  >
-                    {k}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
         </aside>
 
-        {/* CENTER COLUMN: Structured Query & Grounded Answer */}
+        {/* CENTER COLUMN: Question & Grounded Answer */}
         <main className="center-col">
           <section className="panel query-panel">
             <form onSubmit={handleSubmitQuery}>
               <label htmlFor="rag-question" className="field-label">
-                Query indexed documents
+                Ask your documents
               </label>
               <textarea
                 id="rag-question"
                 className="query-input"
                 rows={3}
-                placeholder="Ask a factual, numerical, or policy question about your uploaded PDFs…"
+                placeholder="Ask a question about any uploaded PDF…"
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={handleKeyDown}
               />
 
               <div className="query-actions">
-                <span className="mono muted small">
-                  Mode: {mode} · top_k={topK}
+                <span className="muted small">
+                  Answers include clickable page citations.
                 </span>
                 <button
                   type="submit"
                   className="btn-primary"
                   disabled={!question.trim() || querying}
                 >
-                  {querying ? "Running…" : "Run Query"}
+                  {querying ? "Searching…" : "Ask"}
                 </button>
               </div>
             </form>
 
             <div className="sample-row">
-              <span className="small muted">Examples:</span>
+              <span className="small muted">Try:</span>
               {SAMPLE_QUERIES.map((sq, idx) => (
                 <button
                   key={idx}
@@ -444,31 +449,21 @@ export default function Workspace({
 
           {activeResult ? (
             <article className="panel answer-panel">
-              <div className="answer-meta">
-                <div className="meta-pills">
-                  <span className="pill mono">{activeResult.mode}</span>
-                  <span className="pill mono">{activeResult.model}</span>
-                  {activeResult.refused && (
-                    <span className="pill pill-warn mono">refused</span>
-                  )}
-                </div>
-
-                <div className="latency-strip mono">
-                  <span>ret {activeResult.latency.retrieval_ms}ms</span>
-                  {activeResult.latency.rerank_ms > 0 && (
-                    <span>rerank {activeResult.latency.rerank_ms}ms</span>
-                  )}
-                  <span>gen {activeResult.latency.generation_ms}ms</span>
-                  <strong>tot {activeResult.latency.total_ms}ms</strong>
-                </div>
+              <div className="answer-head">
+                <h3 className="answer-question">{activeResult.question}</h3>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setShowMoreInfo(true)}
+                >
+                  More info
+                </button>
               </div>
-
-              <h3 className="answer-question">{activeResult.question}</h3>
 
               {activeResult.refused && (
                 <div className="notice notice-warn">
-                  Confidence guardrail triggered: top cross-encoder score fell below
-                  threshold, so LLM generation was skipped.
+                  Not enough relevant information was found in your uploaded
+                  documents to answer this reliably.
                 </div>
               )}
 
@@ -481,10 +476,10 @@ export default function Workspace({
             </article>
           ) : (
             <section className="panel empty-state">
-              <p className="empty-title">No query run yet</p>
+              <p className="empty-title">Ready when you are</p>
               <p className="muted small">
-                Submit a question above or select an example to inspect grounded
-                answers, inline citations, and per-chunk retrieval scores.
+                Upload a PDF on the left and ask a question above. Matching
+                passages and page numbers will appear on the right.
               </p>
             </section>
           )}
@@ -492,7 +487,7 @@ export default function Workspace({
           {history.length > 1 && (
             <section className="panel history-panel">
               <div className="panel-header">
-                <h2>Session Runs</h2>
+                <h2>Recent Questions</h2>
                 <span className="mono muted">{history.length}</span>
               </div>
               <div className="history-list">
@@ -507,9 +502,9 @@ export default function Workspace({
                     }}
                   >
                     <span className="history-q">{item.question}</span>
-                    <span className="mono muted small">
-                      {item.mode} · {item.latency.total_ms}ms
-                    </span>
+                    {item.refused && (
+                      <span className="pill pill-warn mono">not found</span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -517,20 +512,20 @@ export default function Workspace({
           )}
         </main>
 
-        {/* RIGHT COLUMN: Chunk & Score Inspector */}
+        {/* RIGHT COLUMN: Clean Sources Panel */}
         <aside className="inspector">
           <div className="panel inspector-panel">
             <div className="panel-header">
-              <h2>Chunk &amp; Score Inspector</h2>
+              <h2>Sources</h2>
               <span className="mono muted">
-                {activeResult ? `${activeResult.sources.length} chunks` : "0"}
+                {activeResult ? `${activeResult.sources.length}` : "0"}
               </span>
             </div>
 
             {!activeResult || activeResult.sources.length === 0 ? (
               <p className="muted small">
-                Retrieved chunks, page numbers, and RRF / cross-encoder scores will
-                appear here after you run a query.
+                Cited passages and page numbers will appear here after you ask a
+                question.
               </p>
             ) : (
               <div className="source-list">
@@ -564,22 +559,6 @@ export default function Workspace({
                         </span>
                       </div>
 
-                      <div className="score-grid mono">
-                        <span>score {src.score}</span>
-                        {src.vector_rank != null && (
-                          <span>vec #{src.vector_rank}</span>
-                        )}
-                        {src.keyword_rank != null && (
-                          <span>kw #{src.keyword_rank}</span>
-                        )}
-                        {src.rrf_score != null && (
-                          <span>rrf {src.rrf_score}</span>
-                        )}
-                        {src.rerank_score != null && (
-                          <span>rerank {src.rerank_score}</span>
-                        )}
-                      </div>
-
                       <p className="source-text">{preview}</p>
 
                       {src.content.length > 280 && (
@@ -588,7 +567,7 @@ export default function Workspace({
                           className="link-btn"
                           onClick={() => toggleChunkExpand(src.chunk_id)}
                         >
-                          {isExpanded ? "Show less" : "Show full chunk"}
+                          {isExpanded ? "Show less" : "Show full passage"}
                         </button>
                       )}
                     </div>
@@ -599,6 +578,182 @@ export default function Workspace({
           </div>
         </aside>
       </div>
+
+      {/* MORE INFO MODAL: Technical Pipeline, Telemetry & Advanced Retrieval */}
+      {showMoreInfo && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="more-info-title"
+          onClick={() => setShowMoreInfo(false)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 id="more-info-title">Technical Details</h2>
+                <p className="muted small">
+                  Pipeline architecture, retrieval telemetry, and advanced
+                  settings
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setShowMoreInfo(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <section className="info-section">
+                <h3>System Architecture</h3>
+                <div className="tech-grid">
+                  <div className="tech-item">
+                    <span className="tech-label">Parsing</span>
+                    <span className="tech-value">
+                      Quick Parse: <code className="mono">pymupdf4llm</code> +
+                      native PyMuPDF fallback. Deep Scan: selective{" "}
+                      <code className="mono">gemini-3.5-flash-lite</code> Vision
+                      OCR on image-only pages.
+                    </span>
+                  </div>
+                  <div className="tech-item">
+                    <span className="tech-label">Indexing &amp; Storage</span>
+                    <span className="tech-value">
+                      384-dim <code className="mono">gemini-embedding-001</code>{" "}
+                      vectors in PostgreSQL (<code className="mono">pgvector</code>{" "}
+                      HNSW + <code className="mono">tsvector</code> GIN).
+                      {health
+                        ? ` Currently ${health.documents} docs · ${health.chunks} chunks.`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="tech-item">
+                    <span className="tech-label">Retrieval &amp; Guardrail</span>
+                    <span className="tech-value">
+                      Parallel dense + keyword search fused via Reciprocal Rank
+                      Fusion (RRF), reranked by{" "}
+                      <code className="mono">gemini-3.5-flash-lite</code> with a
+                      confidence refusal threshold.
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {activeResult && (
+                <section className="info-section">
+                  <h3>Last Query Telemetry</h3>
+                  <div className="telemetry-pills mono">
+                    <span className="pill">mode: {activeResult.mode}</span>
+                    <span className="pill">model: {activeResult.model}</span>
+                    <span className="pill">
+                      ret: {activeResult.latency.retrieval_ms}ms
+                    </span>
+                    {activeResult.latency.rerank_ms > 0 && (
+                      <span className="pill">
+                        rerank: {activeResult.latency.rerank_ms}ms
+                      </span>
+                    )}
+                    <span className="pill">
+                      gen: {activeResult.latency.generation_ms}ms
+                    </span>
+                    <span className="pill">
+                      total: {activeResult.latency.total_ms}ms
+                    </span>
+                    {activeResult.refused && (
+                      <span className="pill pill-warn">refused</span>
+                    )}
+                  </div>
+
+                  {activeResult.sources.length > 0 && (
+                    <div className="score-table-wrap">
+                      <table className="score-table mono">
+                        <thead>
+                          <tr>
+                            <th>Cite</th>
+                            <th>Page</th>
+                            <th>Vec</th>
+                            <th>KW</th>
+                            <th>RRF</th>
+                            <th>Rerank</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeResult.sources.map((src) => (
+                            <tr key={`${src.citation_id}-${src.chunk_id}`}>
+                              <td>[{src.citation_id}]</td>
+                              <td>{src.page_number ?? "?"}</td>
+                              <td>
+                                {src.vector_rank != null
+                                  ? `#${src.vector_rank}`
+                                  : "—"}
+                              </td>
+                              <td>
+                                {src.keyword_rank != null
+                                  ? `#${src.keyword_rank}`
+                                  : "—"}
+                              </td>
+                              <td>
+                                {src.rrf_score != null ? src.rrf_score : "—"}
+                              </td>
+                              <td>
+                                {src.rerank_score != null
+                                  ? src.rerank_score
+                                  : src.score}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              <section className="info-section">
+                <h3>Advanced Retrieval Settings</h3>
+                <div
+                  className="mode-list"
+                  role="radiogroup"
+                  aria-label="Retrieval mode"
+                >
+                  {TECHNICAL_RETRIEVAL_MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={mode === m.value}
+                      className={`mode-option ${mode === m.value ? "active" : ""}`}
+                      onClick={() => setMode(m.value)}
+                    >
+                      <span className="mode-label">{m.label}</span>
+                      <span className="mode-desc">{m.desc}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="topk-row">
+                  <span className="small muted">Top-K retrieved chunks</span>
+                  <div className="segmented">
+                    {[3, 5, 8].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`seg-btn mono ${topK === k ? "active" : ""}`}
+                        onClick={() => setTopK(k)}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
