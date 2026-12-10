@@ -23,7 +23,7 @@ from app.retrieval.vector import vector_search
 
 RetrievalMode = Literal["vector", "hybrid", "hybrid_rerank"]
 
-DEFAULT_RERANK_SCORE_THRESHOLD = -5.0
+DEFAULT_RERANK_SCORE_THRESHOLD = 3.0
 REFUSAL_MESSAGE = (
     "I could not find enough relevant information in the uploaded documents "
     "to answer this question."
