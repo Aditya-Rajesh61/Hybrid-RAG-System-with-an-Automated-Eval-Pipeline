@@ -1,4 +1,4 @@
-"""PDF-to-Markdown parser backed by pymupdf4llm, native PyMuPDF fallback, and optional Gemini Vision OCR."""
+"""Fast PDF-to-text/Markdown parser backed by PyMuPDF with optional Gemini Vision OCR."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 import pymupdf
-import pymupdf4llm
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors as genai_errors
@@ -44,7 +43,7 @@ ProgressCallback = Callable[[str, str, int | None], None]
 
 
 class PageMarkdown(TypedDict):
-    """Extracted Markdown content for a single PDF page."""
+    """Extracted text/Markdown content for a single PDF page."""
 
     page: int
     text: str
@@ -156,18 +155,16 @@ def parse_pdf_to_markdown(
     enable_ocr: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> list[PageMarkdown]:
-    """Convert a PDF file into per-page Markdown with exact 1-based page numbers.
+    """Extract per-page text from a PDF with exact 1-based page numbers.
 
-    Uses ``pymupdf4llm`` to preserve tables and headings, automatically falls back
-    to PyMuPDF's native ``page.get_text("text")`` when ``pymupdf4llm`` drops
-    selectable text (common in PowerPoint slides with background gradients), and
-    optionally runs selective Gemini Vision OCR on image-only / scanned pages
-    when ``enable_ocr=True``.
+    Uses PyMuPDF's native ``page.get_text("text")`` extractor (~100x faster and
+    far lower RAM than layout-heavy table analyzers on graphic-rich annual
+    reports and slides), and optionally runs selective Gemini Vision OCR on
+    image-only / scanned pages when ``enable_ocr=True``.
 
     Args:
         pdf_path: Path to the input PDF file.
-        use_layout: Whether to enable pymupdf_layout's ML layout engine
-            (slower on CPU; defaults to False for fast born-digital PDFs).
+        use_layout: Kept for backwards compatibility (unused in fast native mode).
         enable_ocr: If True, run Gemini Vision OCR on pages with sparse/no
             selectable text (e.g., scanned pages or handwritten slide images).
         on_progress: Optional callback ``(stage, detail, pct)`` for live status.
@@ -175,55 +172,47 @@ def parse_pdf_to_markdown(
     Returns:
         List of ``{"page": int, "text": str, "ocr": bool}`` dictionaries.
     """
+    _ = use_layout
     path = Path(pdf_path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError(f"PDF file not found: {path}")
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"Expected a .pdf file, got: {path.name}")
 
-    if on_progress:
-        on_progress("parsing", f"Extracting text from {path.name}…", 5)
-
-    if hasattr(pymupdf4llm, "use_layout"):
-        pymupdf4llm.use_layout(use_layout)
-
-    kwargs: dict[str, object] = {"page_chunks": True}
-    if use_layout:
-        kwargs["use_ocr"] = False
-
-    raw_pages = pymupdf4llm.to_markdown(str(path), **kwargs)
-
     pages: list[PageMarkdown] = []
     ocr_candidate_indices: list[int] = []
 
     with pymupdf.open(str(path)) as doc:
         total_pages = len(doc)
+        if on_progress:
+            on_progress(
+                "parsing",
+                f"Reading {total_pages} pages from {path.name}…",
+                5,
+            )
 
-        for idx, item in enumerate(raw_pages):
-            metadata = item.get("metadata") or {}
-            page_num = int(metadata.get("page", idx + 1))
-            md_text = str(item.get("text") or "").strip()
+        parse_pct_span = 10 if enable_ocr else 42
+        report_every = max(1, total_pages // 10)
 
-            plain_text = ""
-            has_images = False
-            if idx < total_pages:
-                pdf_page = doc[idx]
-                plain_text = (pdf_page.get_text("text") or "").strip()
-                if enable_ocr:
-                    has_images = bool(pdf_page.get_images(full=False))
+        for idx in range(total_pages):
+            pdf_page = doc[idx]
+            text = (pdf_page.get_text("text") or "").strip()
+            pages.append({"page": idx + 1, "text": text, "ocr": False})
 
-            if plain_text and len(md_text) < 0.5 * len(plain_text):
-                chosen_text = plain_text
-            else:
-                chosen_text = md_text
+            if enable_ocr:
+                has_images = bool(pdf_page.get_images(full=False))
+                if _should_ocr_page(text, has_images):
+                    ocr_candidate_indices.append(idx)
 
-            pages.append({"page": page_num, "text": chosen_text, "ocr": False})
-
-            if enable_ocr and idx < total_pages and _should_ocr_page(chosen_text, has_images):
-                ocr_candidate_indices.append(idx)
-
-        # Free pymupdf4llm's intermediate list before rendering any OCR PNGs
-        del raw_pages
+            if on_progress and (
+                (idx + 1) % report_every == 0 or (idx + 1) == total_pages
+            ):
+                pct = 5 + int(((idx + 1) / max(1, total_pages)) * parse_pct_span)
+                on_progress(
+                    "parsing",
+                    f"Extracted text from page {idx + 1}/{total_pages}…",
+                    pct,
+                )
 
         if enable_ocr and ocr_candidate_indices:
             total_ocr = len(ocr_candidate_indices)
