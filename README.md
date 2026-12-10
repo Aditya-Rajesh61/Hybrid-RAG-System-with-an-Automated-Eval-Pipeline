@@ -1,6 +1,6 @@
 # Hybrid RAG System with Automated Eval Pipeline
 
-**Production-grade Document Intelligence & Hybrid RAG engine for complex, real-world PDFs (such as 100–300+ page SEC Form 10-K filings) — combining PostgreSQL `pgvector` + `tsvector` Reciprocal Rank Fusion, relevance reranking, confidence-based refusal guardrails, and an automated LLM-as-a-Judge evaluation harness.**
+**Document Intelligence & Hybrid RAG engine for complex, real-world PDFs (financial filings, technical reports, and scanned slide decks) — combining PostgreSQL `pgvector` + `tsvector` Reciprocal Rank Fusion, relevance reranking, confidence-based refusal guardrails, selective Gemini Vision OCR, and an automated LLM-as-a-Judge evaluation harness.**
 
 [![Live App (Vercel)](https://img.shields.io/badge/Live_Demo-Vercel-000000?style=flat-square&logo=vercel)](https://hybrid-rag-system-with-an-automated.vercel.app)
 [![API Docs (Swagger)](https://img.shields.io/badge/API_Docs-Swagger_UI-009688?style=flat-square&logo=fastapi)](https://hybrid-rag-system-with-an-automated-eval.onrender.com/docs)
@@ -11,15 +11,17 @@
 - **Live API Docs (Swagger):** https://hybrid-rag-system-with-an-automated-eval.onrender.com/docs
 - **Health Check:** https://hybrid-rag-system-with-an-automated-eval.onrender.com/health
 
+> **Note on live demo performance:** The live deployment runs on free-tier cloud infrastructure (Render `0.1 CPU / 512 MB RAM` + free Gemini API quotas). Querying pre-indexed documents takes ~2–4s; for fastest ingestion of very large (150+ page) PDFs, run locally using the instructions below.
+
 ---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A["PDF Filing (e.g. 10-K)"] --> B["PyMuPDF4LLM\nPer-Page Markdown + Clean Chunks"]
-    B --> C["Gemini Embeddings\ngemini-embedding-001 (384-dim)"]
-    C --> D[("PostgreSQL 16 (Neon)\npgvector (HNSW) + tsvector (GIN)")]
+    A["PDF Upload\n(Quick Parse or Deep Scan OCR)"] --> B["PyMuPDF4LLM + Native Fallback\n+ Optional Gemini Vision OCR"]
+    B --> C["Header & Recursive Chunker\n+ Gemini Embeddings (384-dim)"]
+    C --> D[("PostgreSQL 16\npgvector (HNSW) + tsvector (GIN)")]
 
     Q["User Query"] --> E["Parallel Retrieval\nVector Search + Keyword Search (OR-fallback)"]
     D --> E
@@ -28,7 +30,7 @@ flowchart LR
     G --> H{"Confidence Guardrail\ntop_score >= 3.0?"}
     H -- "No" --> R["Clean Refusal\n(Skips LLM Call)"]
     H -- "Yes" --> I["Gemini Flash-Lite\nStrict Grounded Prompt"]
-    I --> J["Cited Answer + [Page X]\nChunk & Score Inspector"]
+    I --> J["Cited Answer + [Page X]\nSources & Technical Details Modal"]
 ```
 
 ---
@@ -56,10 +58,10 @@ Evaluated on a 342-page SEC Form 10-K (`q4-2025-form-10k.pdf`, 839 indexed chunk
 
 - **Single-Database Hybrid Search (`PostgreSQL 16`):** Combines HNSW dense cosine search (`pgvector`) and GIN full-text search (`tsvector` with automatic `OR`-fallback) in one transactional database — no separate vector DB sync drift.
 - **Parallel RRF Fusion:** Executes vector and keyword queries concurrently via `ThreadPoolExecutor` and fuses top-20 candidates with Reciprocal Rank Fusion (`1 / (60 + rank)`), preserving `vector_rank`, `keyword_rank`, and `rrf_score` for full observability.
-- **Lightweight Cloud-Ready Architecture (~120 MB RAM):** Uses `gemini-embedding-001` (`output_dimensionality=384`, L2-normalized) and `gemini-3.5-flash-lite` JSON reranking so the containerized FastAPI backend runs comfortably on a **512 MB** free tier and ingests a 120-page PDF in ~20 seconds.
-- **SHA-256 Deduplicated Ingestion:** Parses born-digital PDFs into clean per-page Markdown (`pymupdf4llm`), preserves exact `page_number` and Markdown header hierarchy (`h1`/`h2`/`h3`), and skips duplicate uploads unless `force=true`.
-- **Automated Eval Harness:** Reproducible CLI benchmark (`eval/run_eval.py`) + strict JSON LLM-as-a-Judge (`eval/judge.py`) generating `eval/REPORT.md` and `eval/results.json`.
-- **Research Workstation UI:** Minimalist React + Vite frontend with Dark/Light mode, PDF upload, live `v1`/`v2`/`v3` mode switcher, clickable inline citations, and a Chunk & Score Inspector.
+- **Structured Parsing + Selective Vision OCR:** Uses `pymupdf4llm` in page batches to preserve Markdown tables and headers, automatically falls back to native PyMuPDF text extraction on slides with full-page background gradients, and supports opt-in **Deep Scan (OCR)** via `gemini-3.5-flash-lite` Vision on image-only / handwritten pages.
+- **Async Ingestion with Live Progress & Rate-Limit Backoff:** Streams uploads to disk, processes large PDFs in background worker threads (`POST /ingest` + `GET /ingest/status/{job_id}`), and automatically backs off on Gemini API `429` quota windows.
+- **Lightweight Cloud-Ready Architecture (~120 MB RAM):** Uses `gemini-embedding-001` (`output_dimensionality=384`, L2-normalized) and `gemini-3.5-flash-lite` JSON reranking so the containerized FastAPI backend runs comfortably on a **512 MB** container.
+- **Clean Workspace UI + Technical Inspector:** Minimalist React + Vite interface with Dark/Light mode, Quick Parse vs Deep Scan (OCR) upload, clickable `[1]` page citations, and a **More info** modal revealing architecture, latency telemetry, per-chunk RRF/rerank scores, and advanced retrieval controls.
 
 ---
 
@@ -69,12 +71,12 @@ Evaluated on a 342-page SEC Form 10-K (`q4-2025-form-10k.pdf`, 839 indexed chunk
 .
 ├── backend/
 │   ├── app/
-│   │   ├── main.py                # FastAPI routes (/health, /documents, /ingest, /query)
+│   │   ├── main.py                # FastAPI routes (/health, /documents, /ingest, /ingest/status/{job_id}, /query)
 │   │   ├── db.py                  # PostgreSQL connection & pgvector/tsvector schema
 │   │   ├── ingestion/
-│   │   │   ├── parser.py          # pymupdf4llm per-page Markdown parser
+│   │   │   ├── parser.py          # Batched pymupdf4llm parser + native fallback + Gemini Vision OCR
 │   │   │   ├── chunker.py         # Header + recursive chunker with page_number metadata
-│   │   │   ├── embedder.py        # Gemini Embedding API (gemini-embedding-001, 384-dim)
+│   │   │   ├── embedder.py        # Gemini Embedding API (gemini-embedding-001, 384-dim) with rate-limit backoff
 │   │   │   └── pipeline.py        # SHA-256 deduplicated transactional ingestion
 │   │   ├── retrieval/
 │   │   │   ├── vector.py          # pgvector cosine similarity search (v1)
@@ -91,50 +93,86 @@ Evaluated on a 342-page SEC Form 10-K (`q4-2025-form-10k.pdf`, 839 indexed chunk
 │   ├── judge.py                   # Lightweight Gemini JSON LLM-as-a-Judge
 │   ├── run_eval.py                # Automated v1/v2/v3 benchmark runner
 │   └── REPORT.md                  # Generated comparison report
-├── frontend/                      # React + Vite UI (Landing + Research Workspace)
-├── docker-compose.yml             # Local PostgreSQL 16 + pgvector container
+├── frontend/                      # React + Vite UI (Landing + Workspace + More Info modal)
+├── docker-compose.yml             # Local PostgreSQL 16 + pgvector container (port 5433)
 └── .env.example
 ```
 
 ---
 
-## Local Quickstart
+## Run Locally
 
-### 1. Start PostgreSQL (`pgvector:pg16`)
+### Prerequisites
+- **Python 3.11+**
+- **Node.js 18+** & **npm**
+- **Docker Desktop** (for local PostgreSQL 16 + `pgvector`)
+- A **Google Gemini API key** (from [Google AI Studio](https://aistudio.google.com/apikey))
+
+### 1. Clone & Start Local PostgreSQL (`pgvector:pg16`)
 ```bash
+git clone https://github.com/Aditya-Rajesh61/Hybrid-RAG-System-with-an-Automated-Eval-Pipeline.git
+cd Hybrid-RAG-System-with-an-Automated-Eval-Pipeline
+
 docker compose up -d
 ```
+> Docker exposes PostgreSQL on port `5433` (`localhost:5433`) to avoid conflicting with any local PostgreSQL installation on `5432`.
 
-### 2. Configure Environment
+### 2. Configure Environment Variables
+Copy `.env.example` to `.env` at the project root:
+
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env
+```
 ```bash
+# macOS / Linux
 cp .env.example .env
-# Add your GEMINI_API_KEY in .env
 ```
 
-### 3. Install Backend & Ingest a PDF
+Edit `.env` and set your `GEMINI_API_KEY`:
+```env
+DATABASE_URL=postgresql://rag_user:rag_password@localhost:5433/rag_db
+GEMINI_API_KEY=your_actual_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash-lite
+EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_DIM=384
+RERANK_SCORE_THRESHOLD=3.0
+```
+
+### 3. Install Backend Dependencies
+```powershell
+# Windows PowerShell
+python -m venv backend\.venv
+.\backend\.venv\Scripts\Activate.ps1
+pip install -r backend\requirements.txt
+```
 ```bash
-python -m venv backend/.venv
-# Windows PowerShell: .\backend\.venv\Scripts\Activate.ps1
-# macOS/Linux:        source backend/.venv/bin/activate
+# macOS / Linux
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
 pip install -r backend/requirements.txt
-
-# Place any PDF in data/ and ingest it
-python backend/scripts/ingest.py
 ```
 
-### 4. Run Backend + Frontend
+### 4. Start the Backend API (Terminal 1)
 ```bash
-# Terminal 1 — FastAPI
 uvicorn app.main:app --app-dir backend --reload --port 8000
-
-# Terminal 2 — React + Vite
-cd frontend && npm install && npm run dev
 ```
+The database tables and indexes (`pgvector` HNSW + `tsvector` GIN) are created automatically on startup. Verify at **http://127.0.0.1:8000/docs**.
 
-Open **http://localhost:5173** (UI) or **http://localhost:8000/docs** (Swagger API).
-
-### 5. Run Automated Evals
+### 5. Start the Frontend UI (Terminal 2)
 ```bash
+cd frontend
+npm install
+npm run dev
+```
+Open **http://localhost:5173** in your browser. You can upload PDFs directly in the UI using **Quick Parse** or **Deep Scan (OCR)**.
+
+### 6. Optional: CLI Batch Ingestion & Automated Evals
+```bash
+# Ingest all PDFs placed in data/
+python backend/scripts/ingest.py
+
+# Run the automated v1 / v2 / v3 evaluation suite (while uvicorn is running)
 python eval/run_eval.py
 ```
 
