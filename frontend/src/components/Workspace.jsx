@@ -18,7 +18,7 @@ const TECHNICAL_RETRIEVAL_MODES = [
   {
     value: "hybrid_rerank",
     label: "Precision (Hybrid + Rerank)",
-    desc: "Default: pgvector + tsvector RRF, Gemini reranker, refusal guardrail",
+    desc: "Default: pgvector + tsvector RRF, MiniLM cross-encoder reranker, refusal guardrail",
   },
   {
     value: "hybrid",
@@ -613,8 +613,8 @@ export default function Workspace({
                   <div className="tech-item">
                     <span className="tech-label">Parsing</span>
                     <span className="tech-value">
-                      Quick Parse: <code className="mono">pymupdf4llm</code> +
-                      native PyMuPDF fallback. Deep Scan: selective{" "}
+                      Quick Parse: batched <code className="mono">pymupdf4llm</code>{" "}
+                      per-page Markdown. Deep Scan: selective{" "}
                       <code className="mono">gemini-3.5-flash-lite</code> Vision
                       OCR on image-only pages.
                     </span>
@@ -622,8 +622,8 @@ export default function Workspace({
                   <div className="tech-item">
                     <span className="tech-label">Indexing &amp; Storage</span>
                     <span className="tech-value">
-                      384-dim <code className="mono">gemini-embedding-001</code>{" "}
-                      vectors in PostgreSQL (<code className="mono">pgvector</code>{" "}
+                      Local 384-dim <code className="mono">BAAI/bge-small-en-v1.5</code>{" "}
+                      embeddings in PostgreSQL (<code className="mono">pgvector</code>{" "}
                       HNSW + <code className="mono">tsvector</code> GIN).
                       {health
                         ? ` Currently ${health.documents} docs · ${health.chunks} chunks.`
@@ -634,9 +634,9 @@ export default function Workspace({
                     <span className="tech-label">Retrieval &amp; Guardrail</span>
                     <span className="tech-value">
                       Parallel dense + keyword search fused via Reciprocal Rank
-                      Fusion (RRF), reranked by{" "}
-                      <code className="mono">gemini-3.5-flash-lite</code> with a
-                      confidence refusal threshold.
+                      Fusion (RRF), reranked locally by{" "}
+                      <code className="mono">cross-encoder/ms-marco-MiniLM-L-6-v2</code>{" "}
+                      with a confidence refusal threshold.
                     </span>
                   </div>
                 </div>
