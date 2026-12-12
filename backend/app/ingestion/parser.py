@@ -1,4 +1,4 @@
-"""PDF-to-Markdown parser backed by pymupdf4llm, native PyMuPDF fallback, and optional Gemini Vision OCR."""
+"""PDF-to-Markdown parser backed by pymupdf4llm with optional Gemini Vision OCR."""
 
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def _ocr_page_png(png_bytes: bytes) -> str:
 
 
 def _should_ocr_page(extracted_text: str, has_images: bool) -> bool:
-    """Return True if a page looks scanned or image-heavy with little selectable text."""
+    """Return True if a page looks scanned or image-heavy with little text."""
     text_len = len(extracted_text.strip())
     if has_images and text_len < OCR_SPARSE_TEXT_CHARS:
         return True
@@ -157,21 +157,18 @@ def parse_pdf_to_markdown(
     enable_ocr: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> list[PageMarkdown]:
-    """Convert a PDF file into per-page Markdown with exact 1-based page numbers.
+    """Convert a PDF file into per-page Markdown using ``pymupdf4llm``.
 
-    Uses ``pymupdf4llm`` in small page batches to preserve Markdown tables and
-    headings while emitting smooth progress updates, automatically falls back
-    to PyMuPDF's native ``page.get_text("text")`` on any page where
-    ``pymupdf4llm`` drops selectable text (common in PowerPoint slides with
-    full-page background gradients), and optionally runs selective Gemini
-    Vision OCR on image-only / scanned pages when ``enable_ocr=True``.
+    Processes pages in batches to keep memory bounded and report smooth live
+    progress. When ``enable_ocr=True``, runs selective Gemini Vision OCR on
+    image-only / scanned pages.
 
     Args:
         pdf_path: Path to the input PDF file.
         use_layout: Whether to enable pymupdf_layout's ML layout engine
             (slower on CPU; defaults to False for fast born-digital PDFs).
         enable_ocr: If True, run Gemini Vision OCR on pages with sparse/no
-            selectable text (e.g., scanned pages or handwritten slide images).
+            extracted text (e.g., scanned pages or handwritten slide images).
         on_progress: Optional callback ``(stage, detail, pct)`` for live status.
 
     Returns:
@@ -186,102 +183,95 @@ def parse_pdf_to_markdown(
     if hasattr(pymupdf4llm, "use_layout"):
         pymupdf4llm.use_layout(use_layout)
 
-    pages: list[PageMarkdown] = []
-    ocr_candidate_indices: list[int] = []
-
     with pymupdf.open(str(path)) as doc:
         total_pages = len(doc)
+
+    if on_progress:
+        on_progress(
+            "parsing",
+            f"Parsing {total_pages} pages from {path.name}…",
+            5,
+        )
+
+    pages: list[PageMarkdown] = []
+    parse_pct_span = 15 if enable_ocr else 42
+
+    for batch_start in range(0, total_pages, PARSE_BATCH_PAGES):
+        batch_end = min(batch_start + PARSE_BATCH_PAGES, total_pages)
+        page_indices = list(range(batch_start, batch_end))
+
+        kwargs: dict[str, object] = {
+            "pages": page_indices,
+            "page_chunks": True,
+        }
+        if use_layout:
+            kwargs["use_ocr"] = False
+
+        raw_batch = pymupdf4llm.to_markdown(str(path), **kwargs)
+
+        for offset, item in enumerate(raw_batch):
+            idx = batch_start + offset
+            metadata = item.get("metadata") or {}
+            page_num = int(metadata.get("page", idx + 1))
+            md_text = str(item.get("text") or "").strip()
+            pages.append({"page": page_num, "text": md_text, "ocr": False})
+
+        del raw_batch
+
         if on_progress:
+            pct = 5 + int((batch_end / max(1, total_pages)) * parse_pct_span)
             on_progress(
                 "parsing",
-                f"Parsing {total_pages} pages from {path.name}…",
-                5,
+                f"Parsed pages {batch_end}/{total_pages}…",
+                pct,
             )
 
-        parse_pct_span = 15 if enable_ocr else 42
-
-        for batch_start in range(0, total_pages, PARSE_BATCH_PAGES):
-            batch_end = min(batch_start + PARSE_BATCH_PAGES, total_pages)
-            page_indices = list(range(batch_start, batch_end))
-
-            kwargs: dict[str, object] = {
-                "pages": page_indices,
-                "page_chunks": True,
-            }
-            if use_layout:
-                kwargs["use_ocr"] = False
-
-            raw_batch = pymupdf4llm.to_markdown(str(path), **kwargs)
-
-            for offset, item in enumerate(raw_batch):
-                idx = batch_start + offset
-                metadata = item.get("metadata") or {}
-                page_num = int(metadata.get("page", idx + 1))
-                md_text = str(item.get("text") or "").strip()
-
-                plain_text = ""
-                has_images = False
-                if idx < total_pages:
-                    pdf_page = doc[idx]
-                    plain_text = (pdf_page.get_text("text") or "").strip()
-                    if enable_ocr:
-                        has_images = bool(pdf_page.get_images(full=False))
-
-                if plain_text and len(md_text) < 0.5 * len(plain_text):
-                    chosen_text = plain_text
-                else:
-                    chosen_text = md_text
-
-                pages.append({"page": page_num, "text": chosen_text, "ocr": False})
-
-                if enable_ocr and idx < total_pages and _should_ocr_page(chosen_text, has_images):
-                    ocr_candidate_indices.append(idx)
-
-            del raw_batch
-
-            if on_progress:
-                pct = 5 + int((batch_end / max(1, total_pages)) * parse_pct_span)
-                on_progress(
-                    "parsing",
-                    f"Parsed pages {batch_end}/{total_pages}…",
-                    pct,
+    if enable_ocr:
+        with pymupdf.open(str(path)) as doc:
+            ocr_candidate_indices = [
+                idx
+                for idx in range(min(len(pages), len(doc)))
+                if _should_ocr_page(
+                    pages[idx]["text"],
+                    bool(doc[idx].get_images(full=False)),
                 )
+            ]
 
-        if enable_ocr and ocr_candidate_indices:
-            total_ocr = len(ocr_candidate_indices)
-            for ocr_pos, idx in enumerate(ocr_candidate_indices, start=1):
-                page_num = pages[idx]["page"]
-                pct = 20 + int((ocr_pos / total_ocr) * 30)
-                if on_progress:
-                    on_progress(
-                        "ocr",
-                        f"Vision OCR on page {page_num}/{total_pages} ({ocr_pos}/{total_ocr} image pages)…",
-                        pct,
-                    )
+            if ocr_candidate_indices:
+                total_ocr = len(ocr_candidate_indices)
+                for ocr_pos, idx in enumerate(ocr_candidate_indices, start=1):
+                    page_num = pages[idx]["page"]
+                    pct = 20 + int((ocr_pos / total_ocr) * 30)
+                    if on_progress:
+                        on_progress(
+                            "ocr",
+                            f"Vision OCR on page {page_num}/{total_pages} ({ocr_pos}/{total_ocr} image pages)…",
+                            pct,
+                        )
 
-                try:
-                    pixmap = doc[idx].get_pixmap(dpi=OCR_DPI, alpha=False)
-                    png_bytes = pixmap.tobytes("png")
-                    del pixmap
-                    ocr_text = _ocr_page_png(png_bytes)
-                    del png_bytes
+                    try:
+                        pixmap = doc[idx].get_pixmap(dpi=OCR_DPI, alpha=False)
+                        png_bytes = pixmap.tobytes("png")
+                        del pixmap
+                        ocr_text = _ocr_page_png(png_bytes)
+                        del png_bytes
 
-                    if ocr_text:
-                        existing = pages[idx]["text"].strip()
-                        if existing and existing.lower() not in ocr_text.lower():
-                            pages[idx]["text"] = f"{existing}\n\n{ocr_text}"
-                        else:
-                            pages[idx]["text"] = ocr_text
-                        pages[idx]["ocr"] = True
-                except Exception as exc:
-                    logger.warning(
-                        "Vision OCR failed on page %s of %s: %s",
-                        page_num,
-                        path.name,
-                        exc,
-                    )
+                        if ocr_text:
+                            existing = pages[idx]["text"].strip()
+                            if existing and existing.lower() not in ocr_text.lower():
+                                pages[idx]["text"] = f"{existing}\n\n{ocr_text}"
+                            else:
+                                pages[idx]["text"] = ocr_text
+                            pages[idx]["ocr"] = True
+                    except Exception as exc:
+                        logger.warning(
+                            "Vision OCR failed on page %s of %s: %s",
+                            page_num,
+                            path.name,
+                            exc,
+                        )
 
-                if ocr_pos < total_ocr:
-                    time.sleep(OCR_PACING_SECONDS)
+                    if ocr_pos < total_ocr:
+                        time.sleep(OCR_PACING_SECONDS)
 
     return pages

@@ -27,7 +27,7 @@ from app.retrieval.vector import vector_search
 RetrievalMode = Literal["vector", "hybrid", "hybrid_rerank"]
 IngestJobState = Literal["queued", "running", "done", "error"]
 
-DEFAULT_RERANK_SCORE_THRESHOLD = 3.0
+DEFAULT_RERANK_SCORE_THRESHOLD = -5.0
 UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming chunks
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024

@@ -19,15 +19,15 @@
 
 ```mermaid
 flowchart LR
-    A["PDF Upload\n(Quick Parse or Deep Scan OCR)"] --> B["PyMuPDF4LLM + Native Fallback\n+ Optional Gemini Vision OCR"]
-    B --> C["Header & Recursive Chunker\n+ Gemini Embeddings (384-dim)"]
+    A["PDF Upload\n(Quick Parse or Deep Scan OCR)"] --> B["PyMuPDF4LLM\nBatched Per-Page Markdown + Optional Vision OCR"]
+    B --> C["Local Embeddings\nBAAI/bge-small-en-v1.5 (384-dim)"]
     C --> D[("PostgreSQL 16\npgvector (HNSW) + tsvector (GIN)")]
 
     Q["User Query"] --> E["Parallel Retrieval\nVector Search + Keyword Search (OR-fallback)"]
     D --> E
     E --> F["Reciprocal Rank Fusion (RRF)\nTop-20 Candidates"]
-    F --> G["Relevance Reranker\nGemini Flash-Lite JSON Scoring -> Top-5"]
-    G --> H{"Confidence Guardrail\ntop_score >= 3.0?"}
+    F --> G["Local Cross-Encoder Reranker\nms-marco-MiniLM-L-6-v2 -> Top-5"]
+    G --> H{"Confidence Guardrail\ntop_score >= -5.0?"}
     H -- "No" --> R["Clean Refusal\n(Skips LLM Call)"]
     H -- "Yes" --> I["Gemini Flash-Lite\nStrict Grounded Prompt"]
     I --> J["Cited Answer + [Page X]\nSources & Technical Details Modal"]
@@ -58,9 +58,9 @@ Evaluated on a 342-page SEC Form 10-K (`q4-2025-form-10k.pdf`, 839 indexed chunk
 
 - **Single-Database Hybrid Search (`PostgreSQL 16`):** Combines HNSW dense cosine search (`pgvector`) and GIN full-text search (`tsvector` with automatic `OR`-fallback) in one transactional database — no separate vector DB sync drift.
 - **Parallel RRF Fusion:** Executes vector and keyword queries concurrently via `ThreadPoolExecutor` and fuses top-20 candidates with Reciprocal Rank Fusion (`1 / (60 + rank)`), preserving `vector_rank`, `keyword_rank`, and `rrf_score` for full observability.
-- **Structured Parsing + Selective Vision OCR:** Uses `pymupdf4llm` in page batches to preserve Markdown tables and headers, automatically falls back to native PyMuPDF text extraction on slides with full-page background gradients, and supports opt-in **Deep Scan (OCR)** via `gemini-3.5-flash-lite` Vision on image-only / handwritten pages.
-- **Async Ingestion with Live Progress & Rate-Limit Backoff:** Streams uploads to disk, processes large PDFs in background worker threads (`POST /ingest` + `GET /ingest/status/{job_id}`), and automatically backs off on Gemini API `429` quota windows.
-- **Lightweight Cloud-Ready Architecture (~120 MB RAM):** Uses `gemini-embedding-001` (`output_dimensionality=384`, L2-normalized) and `gemini-3.5-flash-lite` JSON reranking so the containerized FastAPI backend runs comfortably on a **512 MB** container.
+- **Structured Parsing + Selective Vision OCR:** Uses `pymupdf4llm` in 10-page batches to preserve Markdown tables and headers with smooth live progress, and supports opt-in **Deep Scan (OCR)** via `gemini-3.5-flash-lite` Vision on image-only / handwritten pages.
+- **Fast Local Embeddings & Cross-Encoder Reranking (Zero Embedding Rate Limits):** Runs `BAAI/bge-small-en-v1.5` (384-dim) and `cross-encoder/ms-marco-MiniLM-L-6-v2` locally via `sentence-transformers` for sub-second reranking and unlimited PDF ingestion without hitting API embedding quotas.
+- **Async Ingestion with Live Progress:** Streams uploads to disk and processes PDFs in background worker threads (`POST /ingest` + `GET /ingest/status/{job_id}`).
 - **Clean Workspace UI + Technical Inspector:** Minimalist React + Vite interface with Dark/Light mode, Quick Parse vs Deep Scan (OCR) upload, clickable `[1]` page citations, and a **More info** modal revealing architecture, latency telemetry, per-chunk RRF/rerank scores, and advanced retrieval controls.
 
 ---
@@ -74,15 +74,15 @@ Evaluated on a 342-page SEC Form 10-K (`q4-2025-form-10k.pdf`, 839 indexed chunk
 │   │   ├── main.py                # FastAPI routes (/health, /documents, /ingest, /ingest/status/{job_id}, /query)
 │   │   ├── db.py                  # PostgreSQL connection & pgvector/tsvector schema
 │   │   ├── ingestion/
-│   │   │   ├── parser.py          # Batched pymupdf4llm parser + native fallback + Gemini Vision OCR
+│   │   │   ├── parser.py          # Batched pymupdf4llm parser + optional Gemini Vision OCR
 │   │   │   ├── chunker.py         # Header + recursive chunker with page_number metadata
-│   │   │   ├── embedder.py        # Gemini Embedding API (gemini-embedding-001, 384-dim) with rate-limit backoff
+│   │   │   ├── embedder.py        # Local BAAI/bge-small-en-v1.5 embeddings (384-dim)
 │   │   │   └── pipeline.py        # SHA-256 deduplicated transactional ingestion
 │   │   ├── retrieval/
 │   │   │   ├── vector.py          # pgvector cosine similarity search (v1)
 │   │   │   ├── keyword.py         # PostgreSQL tsvector search with OR-fallback
 │   │   │   ├── hybrid.py          # Parallel retrieval + Reciprocal Rank Fusion (v2)
-│   │   │   └── reranker.py        # Gemini Flash-Lite JSON relevance reranker (v3)
+│   │   │   └── reranker.py        # Local cross-encoder/ms-marco-MiniLM-L-6-v2 reranker (v3)
 │   │   └── generation/
 │   │       └── generator.py       # Grounded Gemini generator with retry/timeout
 │   ├── scripts/                   # CLI tools (test_parse.py, ingest.py)
@@ -134,9 +134,10 @@ Edit `.env` and set your `GEMINI_API_KEY`:
 DATABASE_URL=postgresql://rag_user:rag_password@localhost:5433/rag_db
 GEMINI_API_KEY=your_actual_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash-lite
-EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 EMBEDDING_DIM=384
-RERANK_SCORE_THRESHOLD=3.0
+RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+RERANK_SCORE_THRESHOLD=-5.0
 ```
 
 ### 3. Install Backend Dependencies
