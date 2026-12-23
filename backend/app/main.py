@@ -144,6 +144,10 @@ class QueryRequest(BaseModel):
         default="hybrid_rerank",
         description="Retrieval pipeline mode: vector, hybrid, or hybrid_rerank.",
     )
+    document_ids: list[int] | None = Field(
+        default=None,
+        description="Optional list of document IDs to restrict retrieval to.",
+    )
 
 
 class SourceItem(BaseModel):
@@ -470,13 +474,22 @@ def query_documents(request: QueryRequest) -> QueryResponse:
     retrieval_start = time.perf_counter()
     try:
         if request.mode == "vector":
-            chunks = vector_search(request.question, top_k=request.top_k)
+            chunks = vector_search(
+                request.question,
+                top_k=request.top_k,
+                document_ids=request.document_ids,
+            )
         elif request.mode == "hybrid":
-            chunks = hybrid_search(request.question, top_k=request.top_k)
+            chunks = hybrid_search(
+                request.question,
+                top_k=request.top_k,
+                document_ids=request.document_ids,
+            )
         else:
             candidates = hybrid_search(
                 request.question,
                 top_k=max(20, request.top_k),
+                document_ids=request.document_ids,
             )
             chunks = candidates
     except Exception as exc:

@@ -19,7 +19,12 @@ def _row_to_chunk(row: tuple[Any, ...]) -> dict[str, Any]:
     }
 
 
-def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
+def keyword_search(
+    query: str,
+    top_k: int = 20,
+    *,
+    document_ids: list[int] | None = None,
+) -> list[dict[str, Any]]:
     """Retrieve the top-k chunks matching ``query`` via PostgreSQL full-text search.
 
     Runs strict AND matching (``plainto_tsquery``) first. If fewer than ``top_k``
@@ -30,6 +35,7 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
     Args:
         query: Natural-language search query.
         top_k: Maximum number of matching chunks to return.
+        document_ids: Optional list of document IDs to restrict search to.
 
     Returns:
         List of chunk dictionaries ordered by relevance, matching the schema
@@ -39,7 +45,10 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
     if not cleaned_query or top_k <= 0:
         return []
 
-    strict_sql = """
+    doc_filter = [int(d) for d in document_ids] if document_ids else None
+    doc_clause = "AND c.document_id = ANY(%s::int[])" if doc_filter else ""
+
+    strict_sql = f"""
         SELECT
             c.id AS chunk_id,
             c.document_id,
@@ -52,11 +61,12 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
         JOIN documents d ON c.document_id = d.id
         CROSS JOIN plainto_tsquery('english', %s) AS q
         WHERE c.content_tsv @@ q
+          {doc_clause}
         ORDER BY score DESC
         LIMIT %s;
     """
 
-    or_fallback_sql = """
+    or_fallback_sql = f"""
         WITH base AS (
             SELECT plainto_tsquery('english', %s)::text AS qtext
         ),
@@ -77,6 +87,7 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
         JOIN documents d ON c.document_id = d.id
         CROSS JOIN or_query oq
         WHERE c.content_tsv @@ oq.q
+          {doc_clause}
           AND NOT (c.id = ANY(%s::int[]))
         ORDER BY score DESC
         LIMIT %s;
@@ -84,7 +95,12 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(strict_sql, (cleaned_query, top_k))
+            strict_params = (
+                (cleaned_query, doc_filter, top_k)
+                if doc_filter
+                else (cleaned_query, top_k)
+            )
+            cur.execute(strict_sql, strict_params)
             strict_rows = cur.fetchall()
 
             results = [_row_to_chunk(row) for row in strict_rows]
@@ -92,7 +108,12 @@ def keyword_search(query: str, top_k: int = 20) -> list[dict[str, Any]]:
 
             if remaining > 0:
                 seen_ids = [item["chunk_id"] for item in results]
-                cur.execute(or_fallback_sql, (cleaned_query, seen_ids, remaining))
+                fallback_params = (
+                    (cleaned_query, doc_filter, seen_ids, remaining)
+                    if doc_filter
+                    else (cleaned_query, seen_ids, remaining)
+                )
+                cur.execute(or_fallback_sql, fallback_params)
                 fallback_rows = cur.fetchall()
                 results.extend(_row_to_chunk(row) for row in fallback_rows)
 

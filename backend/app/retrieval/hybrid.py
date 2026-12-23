@@ -91,6 +91,8 @@ def hybrid_search(
     query: str,
     top_k: int = 20,
     rrf_k: int = 60,
+    *,
+    document_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Run vector and keyword search in parallel and fuse results with RRF.
 
@@ -98,6 +100,7 @@ def hybrid_search(
         query: Natural-language search query.
         top_k: Number of fused candidates to return.
         rrf_k: RRF smoothing constant.
+        document_ids: Optional list of document IDs to restrict search to.
 
     Returns:
         Top ``top_k`` chunks fused via Reciprocal Rank Fusion.
@@ -109,8 +112,12 @@ def hybrid_search(
     candidate_k = max(20, top_k)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        vec_future = executor.submit(vector_search, cleaned_query, candidate_k)
-        kw_future = executor.submit(keyword_search, cleaned_query, candidate_k)
+        vec_future = executor.submit(
+            vector_search, cleaned_query, candidate_k, document_ids=document_ids
+        )
+        kw_future = executor.submit(
+            keyword_search, cleaned_query, candidate_k, document_ids=document_ids
+        )
         vector_results = vec_future.result()
         keyword_results = kw_future.result()
 

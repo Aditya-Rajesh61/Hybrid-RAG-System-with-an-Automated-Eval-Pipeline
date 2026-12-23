@@ -91,11 +91,20 @@ export async function uploadPdf(
   }
 }
 
-export async function queryDocuments({ question, mode = "hybrid_rerank", top_k = 5 }) {
+export async function queryDocuments({
+  question,
+  mode = "hybrid_rerank",
+  top_k = 5,
+  document_ids = null,
+}) {
+  const payload = { question, mode, top_k };
+  if (Array.isArray(document_ids) && document_ids.length > 0) {
+    payload.document_ids = document_ids;
+  }
   const res = await fetch(`${API_BASE_URL}/query`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, mode, top_k }),
+    body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res);
 }
