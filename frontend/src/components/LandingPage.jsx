@@ -4,12 +4,12 @@ export default function LandingPage({
   onEnterWorkspace,
 }) {
   return (
-    <div className="min-vh-100 d-flex flex-column bg-white">
+    <div className="min-vh-100 d-flex flex-column">
       {/* Compact Top Navbar */}
       <nav className="navbar bg-white border-bottom py-2">
         <div className="container" style={{ maxWidth: "960px" }}>
           <div className="d-flex align-items-center gap-2">
-            <span className="rag-brand-icon bg-primary text-white">
+            <span className="rag-brand-icon">
               <i className="bi bi-layers-half" aria-hidden="true" />
             </span>
             <span className="fw-semibold">Hybrid RAG</span>
@@ -25,22 +25,26 @@ export default function LandingPage({
         </div>
       </nav>
 
-      {/* Compact Clean Hero */}
+      {/* Clean Minimal Hero */}
       <main className="flex-grow-1 d-flex align-items-center">
         <div className="container py-5" style={{ maxWidth: "960px" }}>
-          <div className="text-center mx-auto mb-5" style={{ maxWidth: "620px" }}>
-            <div className="d-inline-flex align-items-center gap-2 px-3 py-1 rounded-pill border bg-light mb-3 small text-secondary">
-              <span
-                className={`rag-status-dot ${health ? "bg-success" : healthError ? "bg-danger" : "bg-warning"}`}
-                aria-hidden="true"
-              />
-              <span>
-                {health
-                  ? `Ready · ${health.documents} doc${health.documents === 1 ? "" : "s"} indexed`
-                  : healthError
-                    ? "Backend offline"
-                    : "Connecting…"}
-              </span>
+          <div className="text-center mx-auto mb-5" style={{ maxWidth: "600px" }}>
+            <div className="d-inline-flex align-items-center gap-1 small text-secondary mb-3">
+              {health ? (
+                <>
+                  <i className="bi bi-check2 text-success" aria-hidden="true" />
+                  <span>
+                    Ready · {health.documents} doc{health.documents === 1 ? "" : "s"} indexed
+                  </span>
+                </>
+              ) : healthError ? (
+                <>
+                  <i className="bi bi-exclamation-circle text-danger" aria-hidden="true" />
+                  <span>Backend offline</span>
+                </>
+              ) : (
+                <span>Connecting…</span>
+              )}
             </div>
 
             <h1 className="h2 fw-bold lh-sm mb-3">
@@ -64,10 +68,10 @@ export default function LandingPage({
 
           <div className="row g-3" aria-label="How it works">
             <div className="col-md-4">
-              <div className="card h-100 border rag-feature-card">
+              <div className="card h-100 border bg-white rag-feature-card">
                 <div className="card-body p-3">
                   <div className="d-flex align-items-center gap-2 mb-2">
-                    <i className="bi bi-file-earmark-pdf text-primary" aria-hidden="true" />
+                    <i className="bi bi-file-earmark-pdf rag-accent" aria-hidden="true" />
                     <h2 className="h6 fw-semibold mb-0">Quick Parse &amp; OCR</h2>
                   </div>
                   <p className="text-secondary small mb-0">
@@ -79,10 +83,10 @@ export default function LandingPage({
             </div>
 
             <div className="col-md-4">
-              <div className="card h-100 border rag-feature-card">
+              <div className="card h-100 border bg-white rag-feature-card">
                 <div className="card-body p-3">
                   <div className="d-flex align-items-center gap-2 mb-2">
-                    <i className="bi bi-search text-primary" aria-hidden="true" />
+                    <i className="bi bi-search rag-accent" aria-hidden="true" />
                     <h2 className="h6 fw-semibold mb-0">Hybrid Search</h2>
                   </div>
                   <p className="text-secondary small mb-0">
@@ -94,10 +98,10 @@ export default function LandingPage({
             </div>
 
             <div className="col-md-4">
-              <div className="card h-100 border rag-feature-card">
+              <div className="card h-100 border bg-white rag-feature-card">
                 <div className="card-body p-3">
                   <div className="d-flex align-items-center gap-2 mb-2">
-                    <i className="bi bi-patch-check text-primary" aria-hidden="true" />
+                    <i className="bi bi-patch-check rag-accent" aria-hidden="true" />
                     <h2 className="h6 fw-semibold mb-0">Cited Answers</h2>
                   </div>
                   <p className="text-secondary small mb-0">

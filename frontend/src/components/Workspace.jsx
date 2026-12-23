@@ -112,8 +112,7 @@ export default function Workspace({
       setDocuments(list);
       setSelectedDocIds((prev) => {
         const validIds = new Set(list.map((d) => d.id));
-        const kept = prev.filter((id) => validIds.has(id));
-        return kept;
+        return prev.filter((id) => validIds.has(id));
       });
     } catch {
       setDocuments([]);
@@ -267,7 +266,7 @@ export default function Workspace({
               onClick={onBackToLanding}
               title="Back to overview"
             >
-              <span className="rag-brand-icon bg-primary text-white">
+              <span className="rag-brand-icon">
                 <i className="bi bi-layers-half" aria-hidden="true" />
               </span>
               <span>Hybrid RAG</span>
@@ -275,16 +274,22 @@ export default function Workspace({
 
             <span className="vr d-none d-sm-inline-block" />
 
-            <div className="d-none d-sm-inline-flex align-items-center gap-2 small text-secondary">
-              <span
-                className={`rag-status-dot ${health ? "bg-success" : healthError ? "bg-danger" : "bg-warning"}`}
-                aria-hidden="true"
-              />
-              <span>
-                {health
-                  ? `${health.documents} doc${health.documents === 1 ? "" : "s"} · ${health.chunks} chunks`
-                  : healthError || "Connecting…"}
-              </span>
+            <div className="d-none d-sm-inline-flex align-items-center gap-1 small text-secondary">
+              {health ? (
+                <>
+                  <i className="bi bi-check2 text-success" aria-hidden="true" />
+                  <span>
+                    {health.documents} doc{health.documents === 1 ? "" : "s"} · {health.chunks} chunks
+                  </span>
+                </>
+              ) : healthError ? (
+                <>
+                  <i className="bi bi-exclamation-circle text-danger" aria-hidden="true" />
+                  <span>{healthError}</span>
+                </>
+              ) : (
+                <span>Connecting…</span>
+              )}
             </div>
           </div>
 
@@ -318,12 +323,10 @@ export default function Workspace({
             <div className="card border bg-white">
               <div className="card-header bg-white d-flex align-items-center justify-content-between py-2">
                 <span className="fw-semibold small d-inline-flex align-items-center gap-2">
-                  <i className="bi bi-folder2-open text-primary" aria-hidden="true" />
+                  <i className="bi bi-folder2-open rag-accent" aria-hidden="true" />
                   Documents
                 </span>
-                <span className="badge rounded-pill text-bg-light border text-secondary fw-normal">
-                  {documents.length}
-                </span>
+                <span className="small text-secondary">{documents.length}</span>
               </div>
 
               <div className="card-body p-3">
@@ -349,14 +352,12 @@ export default function Workspace({
                           aria-checked={isActive}
                           disabled={uploading}
                           className={`btn btn-sm rag-mode-card py-1 px-2 border ${
-                            isActive
-                              ? "border-primary bg-primary bg-opacity-10 text-dark"
-                              : "bg-light text-secondary"
+                            isActive ? "rag-mode-active" : "bg-white text-secondary"
                           }`}
                           onClick={() => setEnableOcr(pm.value)}
                         >
                           <div className="d-flex align-items-center gap-2 fw-medium small">
-                            <i className={`bi ${pm.icon} text-primary`} aria-hidden="true" />
+                            <i className={`bi ${pm.icon} rag-accent`} aria-hidden="true" />
                             <span>{pm.label}</span>
                           </div>
                           <div className="text-secondary" style={{ fontSize: "0.74rem" }}>
@@ -434,7 +435,7 @@ export default function Workspace({
 
               {/* Per-PDF Scope Selector */}
               <div className="border-top">
-                <div className="px-3 py-2 bg-light small fw-medium text-secondary d-flex justify-content-between align-items-center">
+                <div className="px-3 py-2 small fw-medium text-secondary d-flex justify-content-between align-items-center" style={{ backgroundColor: "#fafaf9" }}>
                   <span>Filter PDFs</span>
                   {selectedDocIds.length > 0 && (
                     <button
@@ -460,7 +461,7 @@ export default function Workspace({
                           <li
                             key={doc.id}
                             className={`list-group-item rag-doc-row d-flex justify-content-between align-items-center gap-2 py-2 px-3 ${
-                              isChecked ? "bg-primary bg-opacity-10" : ""
+                              isChecked ? "rag-selected" : ""
                             }`}
                             onClick={() => toggleDocSelection(doc.id)}
                           >
@@ -477,7 +478,7 @@ export default function Workspace({
                                 {doc.filename}
                               </span>
                             </div>
-                            <span className="badge text-bg-light border text-secondary fw-normal flex-shrink-0">
+                            <span className="small text-secondary flex-shrink-0">
                               {doc.chunk_count}
                             </span>
                           </li>
@@ -499,9 +500,7 @@ export default function Workspace({
                     <label htmlFor="rag-question" className="form-label fw-semibold small mb-0">
                       Ask your documents
                     </label>
-                    <span className="badge text-bg-light border text-secondary fw-normal">
-                      {scopeLabel}
-                    </span>
+                    <span className="small text-secondary">{scopeLabel}</span>
                   </div>
 
                   <textarea
@@ -516,7 +515,7 @@ export default function Workspace({
 
                   <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <span className="small text-secondary">
-                      Click any PDF on the left to narrow your search.
+                      Check any PDF on the left to narrow your search.
                     </span>
                     <button
                       type="submit"
@@ -538,14 +537,14 @@ export default function Workspace({
                   </div>
                 </form>
 
-                <div className="mt-2 pt-2 border-top d-flex flex-wrap align-items-center gap-1">
-                  <span className="small text-secondary me-1">Try:</span>
+                <div className="mt-2 pt-2 border-top d-flex flex-wrap align-items-center gap-2">
+                  <span className="small text-secondary">Try:</span>
                   {SAMPLE_QUERIES.map((sq, idx) => (
                     <button
                       key={idx}
                       type="button"
-                      className="btn btn-outline-secondary btn-sm rounded-pill py-0 px-2"
-                      style={{ fontSize: "0.76rem" }}
+                      className="btn btn-link btn-sm p-0 text-decoration-none text-secondary"
+                      style={{ fontSize: "0.78rem" }}
                       disabled={querying}
                       onClick={() => {
                         setQuestion(sq);
@@ -595,14 +594,15 @@ export default function Workspace({
                 </div>
 
                 {activeResult.latency && (
-                  <div className="card-footer bg-light d-flex flex-wrap gap-2 align-items-center small text-secondary py-2">
+                  <div
+                    className="card-footer d-flex flex-wrap gap-2 align-items-center small text-secondary py-2"
+                    style={{ backgroundColor: "#fafaf9" }}
+                  >
                     <span>{activeModeMeta.shortLabel}</span>
                     <span>·</span>
                     <span>{activeResult.latency.total_ms} ms</span>
                     {activeResult.refused && (
-                      <span className="badge text-bg-warning fw-medium ms-auto">
-                        Refused
-                      </span>
+                      <span className="fw-medium rag-accent ms-auto">Refused</span>
                     )}
                   </div>
                 )}
@@ -621,9 +621,7 @@ export default function Workspace({
               <div className="card border bg-white">
                 <div className="card-header bg-white d-flex justify-content-between align-items-center py-2">
                   <span className="fw-semibold small">Recent Questions</span>
-                  <span className="badge rounded-pill text-bg-light border text-secondary fw-normal">
-                    {history.length}
-                  </span>
+                  <span className="small text-secondary">{history.length}</span>
                 </div>
                 <div className="list-group list-group-flush">
                   {history.map((item, idx) => (
@@ -640,7 +638,11 @@ export default function Workspace({
                     >
                       <span className="small text-truncate">{item.question}</span>
                       {item.refused && (
-                        <span className="badge text-bg-warning fw-medium flex-shrink-0">
+                        <span
+                          className={`small fw-medium flex-shrink-0 ${
+                            idx === activeIndex ? "text-warning" : "rag-accent"
+                          }`}
+                        >
                           Refused
                         </span>
                       )}
@@ -656,10 +658,10 @@ export default function Workspace({
             <div className="card border bg-white">
               <div className="card-header bg-white d-flex align-items-center justify-content-between py-2">
                 <span className="fw-semibold small d-inline-flex align-items-center gap-2">
-                  <i className="bi bi-journal-bookmark text-primary" aria-hidden="true" />
+                  <i className="bi bi-journal-bookmark rag-accent" aria-hidden="true" />
                   Sources
                 </span>
-                <span className="badge rounded-pill text-bg-light border text-secondary fw-normal">
+                <span className="small text-secondary">
                   {activeResult ? activeResult.sources.length : 0}
                 </span>
               </div>
@@ -687,13 +689,13 @@ export default function Workspace({
                             sourceRefs.current[src.citation_id] = el;
                           }}
                           className={`card border rag-source-card ${
-                            isHighlighted ? "rag-highlighted bg-primary bg-opacity-10" : "bg-light"
+                            isHighlighted ? "rag-highlighted" : ""
                           }`}
                         >
                           <div className="card-body p-2.5">
                             <div className="d-flex justify-content-between align-items-center gap-2 mb-1">
                               <div className="d-flex align-items-center gap-2 min-w-0">
-                                <span className="badge text-bg-primary fw-medium">
+                                <span className="small fw-semibold">
                                   [{src.citation_id}]
                                 </span>
                                 <span
@@ -703,7 +705,7 @@ export default function Workspace({
                                   {src.filename}
                                 </span>
                               </div>
-                              <span className="badge text-bg-white border text-secondary fw-normal flex-shrink-0">
+                              <span className="small text-secondary flex-shrink-0">
                                 Page {src.page_number ?? "?"}
                               </span>
                             </div>
@@ -766,27 +768,15 @@ export default function Workspace({
                     <h3 className="small fw-semibold text-secondary mb-2">
                       Last Query Telemetry
                     </h3>
-                    <div className="d-flex flex-wrap gap-2 small mb-3">
-                      <span className="badge text-bg-light border text-secondary fw-normal">
-                        Mode: {activeResult.mode}
-                      </span>
-                      <span className="badge text-bg-light border text-secondary fw-normal">
-                        Model: {activeResult.model}
-                      </span>
-                      <span className="badge text-bg-light border text-secondary fw-normal">
-                        Retrieval: {activeResult.latency.retrieval_ms} ms
-                      </span>
+                    <div className="d-flex flex-wrap gap-3 small text-secondary mb-3">
+                      <span>Mode: <strong className="text-dark">{activeResult.mode}</strong></span>
+                      <span>Model: <strong className="text-dark">{activeResult.model}</strong></span>
+                      <span>Retrieval: <strong className="text-dark">{activeResult.latency.retrieval_ms} ms</strong></span>
                       {activeResult.latency.rerank_ms > 0 && (
-                        <span className="badge text-bg-light border text-secondary fw-normal">
-                          Rerank: {activeResult.latency.rerank_ms} ms
-                        </span>
+                        <span>Rerank: <strong className="text-dark">{activeResult.latency.rerank_ms} ms</strong></span>
                       )}
-                      <span className="badge text-bg-light border text-secondary fw-normal">
-                        Generation: {activeResult.latency.generation_ms} ms
-                      </span>
-                      <span className="badge text-bg-primary fw-normal">
-                        Total: {activeResult.latency.total_ms} ms
-                      </span>
+                      <span>Generation: <strong className="text-dark">{activeResult.latency.generation_ms} ms</strong></span>
+                      <span>Total: <strong className="text-dark">{activeResult.latency.total_ms} ms</strong></span>
                     </div>
 
                     {activeResult.sources.length > 0 && (
@@ -832,9 +822,7 @@ export default function Workspace({
                         role="radio"
                         aria-checked={mode === m.value}
                         className={`btn btn-sm rag-mode-card p-2 border ${
-                          mode === m.value
-                            ? "border-primary bg-primary bg-opacity-10 text-dark"
-                            : "bg-light text-secondary"
+                          mode === m.value ? "rag-mode-active" : "bg-white text-secondary"
                         }`}
                         onClick={() => setMode(m.value)}
                       >
