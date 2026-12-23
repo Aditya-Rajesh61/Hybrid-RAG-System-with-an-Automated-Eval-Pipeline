@@ -18,7 +18,7 @@ export default function App() {
   const [healthError, setHealthError] = useState(null);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-bs-theme", theme);
     window.localStorage.setItem("rag-theme", theme);
   }, [theme]);
 
